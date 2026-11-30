@@ -31,7 +31,7 @@ pnpm install
 pnpm tauri dev          # full app in development
 pnpm dev                # ui/tv only (Vite)
 pnpm build              # frontends (pnpm -r build); required BEFORE compiling Rust (rust-embed)
-pnpm test               # cargo test --workspace --all-features + vitest, offline
+pnpm test               # cargo test --workspace --all-features + vitest + ESLint rule tests, offline
 pnpm lint               # ESLint
 pnpm typecheck          # tsc
 pnpm fmt                # cargo fmt + prettier --write
