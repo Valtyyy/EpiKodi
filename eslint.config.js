@@ -26,7 +26,8 @@ export default tseslint.config(
     rules: {
       ...reactHooks.configs.recommended.rules,
       "react-refresh/only-export-components": ["warn", { allowConstantExport: true }],
-      // C1: playback only through libmpv.
+      // C1: playback only through libmpv. Covers every way to get a media element in
+      // the webview, not only JSX; tested in eslint.config.test.js.
       "no-restricted-syntax": [
         "error",
         {
@@ -34,12 +35,19 @@ export default tseslint.config(
           message: "C1: <video>/<audio> are forbidden, playback goes through libmpv.",
         },
         {
-          selector: "NewExpression[callee.name='Audio']",
+          // `new Audio()` and `new window.Audio()`.
+          selector:
+            "NewExpression[callee.name='Audio'], NewExpression[callee.property.name='Audio']",
           message: "C1: new Audio() is forbidden, playback goes through libmpv.",
         },
         {
-          selector:
-            "CallExpression[callee.object.name='document'][callee.property.name='createElement'][arguments.0.value=/^(video|audio)$/]",
+          // document.createElement, React.createElement and an imported createElement.
+          // Case-insensitive: the DOM creates a <video> from "VIDEO" too.
+          selector: [
+            "CallExpression[callee.name='createElement'][arguments.0.value=/^(video|audio)$/i]",
+            "CallExpression[callee.property.name='createElement'][arguments.0.value=/^(video|audio)$/i]",
+            "CallExpression[callee.property.name='createElementNS'][arguments.1.value=/^(video|audio)$/i]",
+          ].join(", "),
           message: "C1: <video>/<audio> are forbidden, playback goes through libmpv.",
         },
       ],
