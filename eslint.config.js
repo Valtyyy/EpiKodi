@@ -46,6 +46,25 @@ export default tseslint.config(
     },
   },
   {
+    // Components reach the backend through useApi/useTvApi only, so each one also runs
+    // on the fake client and on the phone (ARCHITECTURE.md section 6).
+    files: ["ui/**/*.{ts,tsx}"],
+    ignores: ["ui/tv/src/api/tauri.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["@tauri-apps/*"],
+              message: "Only ui/tv/src/api/tauri.ts may import Tauri; use useApi()/useTvApi().",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // Only correctness rules: class order is owned by prettier-plugin-tailwindcss.
     // no-unknown-classes is what rejects default palette classes (bg-blue-500),
     // since theme.css removes them with `--color-*: initial`. entryPoint is resolved
