@@ -39,8 +39,15 @@ export type {
 export { ACTION_KEY, createInputHandler } from "./input";
 export type { FocusMover, InputHandler } from "./input";
 
-export { ApiProvider, useApi, createFakeApiClient } from "./api";
-export type { ApiClient } from "./api";
+export {
+  ApiProvider,
+  TvApiProvider,
+  createQueryClient,
+  useApi,
+  useTvApi,
+  createFakeApiClient,
+} from "./api";
+export type { ApiClient, ApiProviderProps, TvApiClient, TvApiProviderProps } from "./api";
 
 export {
   applyTheme,

@@ -1,5 +1,6 @@
 import type {
   AppError,
+  InputAction,
   SecretKey,
   SecretStatus,
   SettingEntry,
@@ -7,7 +8,7 @@ import type {
   SettingsSnapshot,
   UiEvent,
 } from "../index";
-import type { ApiClient } from "./client";
+import type { TvApiClient } from "./client";
 
 function invalid(field: string, message: string): AppError {
   return { code: "invalid", message, field };
@@ -34,14 +35,15 @@ function validate(entry: SettingEntry, value: SettingValue): AppError | null {
 }
 
 /**
- * In-memory ApiClient mimicking the Rust semantics (bounds, env locks, write-only
- * secrets) closely enough for component tests. Secret values are kept in a private
+ * In-memory TvApiClient (hence also an ApiClient) mimicking the Rust semantics (bounds,
+ * env locks, write-only secrets) closely enough for component tests. Secret values are kept in a private
  * map for inspection by tests only and are never part of any returned object.
  */
 export function createFakeApiClient(initial: SettingsSnapshot) {
   const snapshot: SettingsSnapshot = structuredClone(initial);
   const secretValues = new Map<SecretKey, string>();
   const uiListeners = new Set<(event: UiEvent) => void>();
+  const inputs: InputAction[] = [];
 
   const snap = () => structuredClone(snapshot);
   const setStatus = (key: SecretKey, patch: Partial<SecretStatus>): SecretStatus => {
@@ -56,11 +58,16 @@ export function createFakeApiClient(initial: SettingsSnapshot) {
     return null;
   };
 
-  const client: ApiClient & {
+  const client: TvApiClient & {
     _secretValue(key: SecretKey): string | undefined;
+    /** Actions received by `sendInput`, oldest first. */
+    _inputs(): InputAction[];
     /** Plays the backend's part: sends an event as `UiBridge` would. */
     _emitUiEvent(event: UiEvent): void;
   } = {
+    sendInput: async (action) => {
+      inputs.push(action);
+    },
     getSettings: async () => snap(),
     updateSettings: async (patch) => {
       for (const change of patch.changes) {
@@ -100,6 +107,7 @@ export function createFakeApiClient(initial: SettingsSnapshot) {
       return () => uiListeners.delete(listener);
     },
     _secretValue: (key) => secretValues.get(key),
+    _inputs: () => [...inputs],
     _emitUiEvent: (event) => uiListeners.forEach((l) => l(event)),
   };
   return client;

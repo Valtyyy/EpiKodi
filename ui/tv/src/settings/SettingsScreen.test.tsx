@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
-  ApiProvider,
+  TvApiProvider,
   createFakeApiClient,
   type SettingEntry,
   type SettingsSnapshot,
@@ -83,9 +83,9 @@ function setup(snap = snapshot()) {
   const client = createFakeApiClient(snap);
   const user = userEvent.setup();
   const utils = render(
-    <ApiProvider client={client}>
+    <TvApiProvider client={client}>
       <SettingsScreen />
-    </ApiProvider>,
+    </TvApiProvider>,
   );
   return { client, user, ...utils };
 }

@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
-import { useApi, type AppError, type GridItemProps, type SecretStatus } from "@om/shared";
+import { useTvApi, type AppError, type GridItemProps, type SecretStatus } from "@om/shared";
+import { useStoreSecretStatus } from "../api/settings";
 import { formatError } from "../format";
 import { controlClass } from "./Field";
 import { KeyboardDialog } from "./KeyboardDialog";
@@ -7,7 +8,6 @@ import { secretLabel, secretStateText } from "./labels";
 
 export interface SecretFieldProps {
   status: SecretStatus;
-  onStatusChange: (status: SecretStatus) => void;
   /** Roving-grid props for the two action buttons (Remplacer/Saisir, Effacer). */
   getGridProps?: (col: number) => GridItemProps;
 }
@@ -16,8 +16,9 @@ export interface SecretFieldProps {
  * Write-only secret editor (C7): shows state text only. The typed value lives in the
  * keyboard dialog's state, is dropped on submit and is never rendered back.
  */
-export function SecretField({ status, onStatusChange, getGridProps }: SecretFieldProps) {
-  const api = useApi();
+export function SecretField({ status, getGridProps }: SecretFieldProps) {
+  const api = useTvApi();
+  const storeStatus = useStoreSecretStatus();
   const id = useId();
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string>();
@@ -29,7 +30,7 @@ export function SecretField({ status, onStatusChange, getGridProps }: SecretFiel
     try {
       const next = await action();
       setError(undefined);
-      onStatusChange(next);
+      storeStatus(next);
       setAnnouncement(done(next));
     } catch (err) {
       const msg = formatError(err as AppError);
