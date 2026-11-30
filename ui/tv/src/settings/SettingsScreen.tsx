@@ -1,8 +1,14 @@
 import { useEffect, useState } from "react";
-import { useRovingGrid, type AppError, type SettingValue } from "@om/shared";
+import {
+  errorField,
+  formatError,
+  toAppError,
+  useRovingGrid,
+  type AppError,
+  type SettingValue,
+} from "@om/shared";
 import { useSettings, useUpdateSettings } from "../api/settings";
 import { useAnnounce } from "../components";
-import { formatError } from "../format";
 import { SettingField } from "./Field";
 import { SecretField } from "./SecretField";
 
@@ -13,7 +19,7 @@ export function SettingsScreen() {
   const updateSettings = useUpdateSettings();
   const snapshot = settings.data;
   const loadError = settings.error ? formatError(settings.error) : undefined;
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, AppError>>({});
   const announce = useAnnounce();
 
   const visible = snapshot?.entries.filter((e) => e.descriptor.visible) ?? [];
@@ -33,13 +39,17 @@ export function SettingsScreen() {
   async function commit(key: string, label: string, value: SettingValue) {
     try {
       await updateSettings.mutateAsync({ changes: [{ key, value }] });
-      setErrors((e) => ({ ...e, [key]: "" }));
+      setErrors((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
       announce(`${label} enregistré`);
     } catch (err) {
-      const e = err as AppError;
-      const msg = formatError(e);
-      setErrors((prev) => ({ ...prev, [e.field ?? key]: msg }));
-      announce(msg);
+      const e = toAppError(err);
+      const shown = new Set(visible.map((v) => v.descriptor.key));
+      setErrors((prev) => ({ ...prev, [errorField(e, shown, key)]: e }));
+      announce(formatError(e));
     }
   }
 
@@ -75,7 +85,7 @@ export function SettingsScreen() {
               <SettingField
                 key={key}
                 entry={entry}
-                error={errors[key] || undefined}
+                error={errors[key]}
                 gridProps={grid.getItemProps(r, 0)}
                 onCommit={(value) => void commit(key, entry.descriptor.label, value)}
               />

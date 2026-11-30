@@ -1,9 +1,8 @@
 import { useState } from "react";
-import { TvApiProvider, type SettingsSnapshot, type TvApiClient } from "@om/shared";
+import { TvApiProvider, formatError, type SettingsSnapshot, type TvApiClient } from "@om/shared";
 import { useSettings } from "./api/settings";
 import { createTauriApiClient } from "./api/tauri";
 import { AnnouncerProvider } from "./components";
-import { formatError } from "./format";
 import { TvInput } from "./input/TvInput";
 import { SettingsScreen } from "./settings/SettingsScreen";
 import { FIRST_RUN_KEY } from "./wizard/constants";
