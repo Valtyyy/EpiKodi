@@ -428,7 +428,7 @@ flowchart LR
 ```
 
 - **Thème indépendant du code.** `themes/default/theme.json`, validé par un JSON Schema publié (`themes/theme.schema.json`), appliqué comme variables CSS que Tailwind consomme. Le chargement vérifie le contraste (4,5:1) et refuse un thème non conforme. Le second thème à chaud (bonus) devient trivial.
-- **Accessibilité testée tôt.** HTML sémantique, régions `aria-live`, test Orca dès les premiers écrans, car WebKitGTK et AT-SPI sont un sujet de risque. Le sujet autorise la synthèse vocale intégrée : `speech-dispatcher` derrière un port `Announcer` en repli si Orca ne suit pas.
+- **Accessibilité testée tôt.** HTML sémantique, régions `aria-live`, test Orca dès les premiers écrans, car WebKitGTK et AT-SPI sont un sujet de risque. Le sujet autorise la synthèse vocale intégrée : `speech-dispatcher` derrière un port `Announcer` en repli si Orca ne suit pas. Les composants de base (`Button`, `Card`, `List`, `Dialog`, dans `ui/tv/src/components`) portent ces règles et sont testés avec axe. Toutes les annonces passent par `AnnouncerProvider`, seul point où brancher ce repli. Protocole d'écoute : [docs/test-orca.md](docs/test-orca.md).
 - **Garde-fou C1.** Une règle ESLint interdit `<video>`, `<audio>` et `new Audio()`, ainsi que leur création par `createElement` (DOM ou React, quelle que soit la casse). Le job CI `Lint` l'applique, et `eslint.config.test.js` vérifie qu'elle tient dans les trois paquets d'interface.
 
 ### Styles avec Tailwind
