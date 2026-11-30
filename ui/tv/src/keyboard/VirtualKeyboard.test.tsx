@@ -2,6 +2,7 @@ import { useState } from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { AnnouncerProvider } from "../components";
 import { axeViolations } from "../test/axe";
 import { VirtualKeyboard } from "./VirtualKeyboard";
 
@@ -17,18 +18,20 @@ function Harness(props: {
 }) {
   const [value, setValue] = useState(props.initial ?? "");
   return (
-    <VirtualKeyboard
-      label="Clé API TMDB"
-      value={value}
-      onChange={(v) => {
-        setValue(v);
-        props.onValue?.(v);
-      }}
-      onSubmit={props.onSubmit ?? (() => {})}
-      onCancel={props.onCancel ?? (() => {})}
-      maxLength={props.maxLength}
-      secret={props.secret}
-    />
+    <AnnouncerProvider>
+      <VirtualKeyboard
+        label="Clé API TMDB"
+        value={value}
+        onChange={(v) => {
+          setValue(v);
+          props.onValue?.(v);
+        }}
+        onSubmit={props.onSubmit ?? (() => {})}
+        onCancel={props.onCancel ?? (() => {})}
+        maxLength={props.maxLength}
+        secret={props.secret}
+      />
+    </AnnouncerProvider>
   );
 }
 

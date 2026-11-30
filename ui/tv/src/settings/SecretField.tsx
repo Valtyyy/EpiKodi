@@ -1,8 +1,8 @@
 import { useId, useState } from "react";
 import { useTvApi, type AppError, type GridItemProps, type SecretStatus } from "@om/shared";
 import { useStoreSecretStatus } from "../api/settings";
+import { Button, useAnnounce } from "../components";
 import { formatError } from "../format";
-import { controlClass } from "./Field";
 import { KeyboardDialog } from "./KeyboardDialog";
 import { secretLabel, secretStateText } from "./labels";
 
@@ -22,20 +22,21 @@ export function SecretField({ status, getGridProps }: SecretFieldProps) {
   const id = useId();
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string>();
-  const [announcement, setAnnouncement] = useState("");
+  const announce = useAnnounce();
   const label = secretLabel(status.key);
   const writable = status.state === "ok";
 
+  // Announcements never contain the value, only the outcome.
   async function run(action: () => Promise<SecretStatus>, done: (s: SecretStatus) => string) {
     try {
       const next = await action();
       setError(undefined);
       storeStatus(next);
-      setAnnouncement(done(next));
+      announce(done(next));
     } catch (err) {
       const msg = formatError(err as AppError);
       setError(msg);
-      setAnnouncement(msg);
+      announce(msg);
     }
   }
 
@@ -49,27 +50,21 @@ export function SecretField({ status, getGridProps }: SecretFieldProps) {
         {secretStateText(status)}
       </p>
       <div className="flex gap-3">
-        <button
-          type="button"
+        <Button
           aria-label={`${status.configured ? "Remplacer" : "Saisir"} ${label}`}
           aria-describedby={describedBy}
-          aria-disabled={!writable || undefined}
           aria-haspopup="dialog"
-          className={controlClass}
-          onClick={() => writable && setEditing(true)}
+          disabled={!writable}
+          onClick={() => setEditing(true)}
           {...getGridProps?.(0)}
         >
           {status.configured ? "Remplacer" : "Saisir"}
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
           aria-label={`Effacer ${label}`}
           aria-describedby={describedBy}
-          aria-disabled={!writable || !status.configured || undefined}
-          className={controlClass}
+          disabled={!writable || !status.configured}
           onClick={() =>
-            writable &&
-            status.configured &&
             void run(
               () => api.clearSecret(status.key),
               () => `${label} effacée`,
@@ -78,17 +73,13 @@ export function SecretField({ status, getGridProps }: SecretFieldProps) {
           {...getGridProps?.(1)}
         >
           Effacer
-        </button>
+        </Button>
       </div>
       {error && (
         <p id={`${id}-error`} className="text-tv-sm text-danger">
           {error}
         </p>
       )}
-      {/* The announcement never contains the value, only the outcome. */}
-      <p role="status" aria-live="polite" aria-label={`Annonce ${label}`} className="sr-only">
-        {announcement}
-      </p>
       {editing && (
         <KeyboardDialog
           label={label}

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { TvApiProvider, type SettingsSnapshot, type TvApiClient } from "@om/shared";
 import { useSettings } from "./api/settings";
 import { createTauriApiClient } from "./api/tauri";
+import { AnnouncerProvider } from "./components";
 import { formatError } from "./format";
 import { TvInput } from "./input/TvInput";
 import { SettingsScreen } from "./settings/SettingsScreen";
@@ -47,7 +48,9 @@ function App({ client = tauriClient }: { client?: TvApiClient }) {
   return (
     <TvApiProvider client={client}>
       <TvInput>
-        <Root />
+        <AnnouncerProvider>
+          <Root />
+        </AnnouncerProvider>
       </TvInput>
     </TvApiProvider>
   );
