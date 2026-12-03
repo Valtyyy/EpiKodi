@@ -23,6 +23,7 @@ const FORBIDDEN = {
   "new window.Audio()": "export const x = new window.Audio();",
   "document.createElement": "export const x = document.createElement('video');",
   "createElement in capitals": "export const x = document.createElement('AUDIO');",
+  "createElement with a template literal": "export const x = document.createElement(`video`);",
   "document.createElementNS":
     "export const x = document.createElementNS('http://www.w3.org/1999/xhtml', 'video');",
   "React.createElement":
