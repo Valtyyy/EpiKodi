@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { useApi, useRovingGrid, type AppError, type SecretStatus } from "@om/shared";
+import { useRovingGrid, type AppError, type SecretStatus } from "@om/shared";
+import { useUpdateSettings } from "../api/settings";
 import { formatError } from "../format";
 import { controlClass } from "../settings/Field";
 import { FIRST_RUN_KEY } from "./constants";
@@ -11,14 +12,9 @@ export interface FirstRunWizardProps {
   steps?: typeof wizardSteps;
 }
 
-export function FirstRunWizard({
-  secrets: initialSecrets,
-  onDone,
-  steps = wizardSteps,
-}: FirstRunWizardProps) {
-  const api = useApi();
+export function FirstRunWizard({ secrets, onDone, steps = wizardSteps }: FirstRunWizardProps) {
+  const updateSettings = useUpdateSettings();
   const [index, setIndex] = useState(0);
-  const [secrets, setSecrets] = useState(initialSecrets);
   const [failure, setFailure] = useState<string>();
   const heading = useRef<HTMLHeadingElement>(null);
   const continueBtn = useRef<HTMLButtonElement>(null);
@@ -41,7 +37,7 @@ export function FirstRunWizard({
 
   async function complete() {
     try {
-      await api.updateSettings({
+      await updateSettings.mutateAsync({
         changes: [{ key: FIRST_RUN_KEY, value: { type: "bool", value: true } }],
       });
       onDone();
@@ -88,7 +84,6 @@ export function FirstRunWizard({
       <section aria-label={step.title} className="mb-8">
         <step.Component
           secrets={secrets}
-          onSecretChange={(s) => setSecrets((all) => all.map((x) => (x.key === s.key ? s : x)))}
           getGridProps={(row, col) => grid.getItemProps(row, col)}
         />
       </section>

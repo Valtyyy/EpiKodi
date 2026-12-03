@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
-  ApiProvider,
+  TvApiProvider,
   createFakeApiClient,
   type InputAction,
   type SettingsSnapshot,
@@ -46,11 +46,11 @@ const snapshot: SettingsSnapshot = {
 function setup() {
   const client = createFakeApiClient(snapshot);
   render(
-    <ApiProvider client={client}>
+    <TvApiProvider client={client}>
       <TvInput>
         <SettingsScreen />
       </TvInput>
-    </ApiProvider>,
+    </TvApiProvider>,
   );
   const remote = (action: InputAction) => act(() => client._emitUiEvent({ type: "input", action }));
   return { remote, user: userEvent.setup() };
@@ -96,13 +96,13 @@ describe("TvInput", () => {
   it("clicks a button once on Enter (native activation is replaced, not doubled)", async () => {
     const onClick = vi.fn();
     render(
-      <ApiProvider client={createFakeApiClient(snapshot)}>
+      <TvApiProvider client={createFakeApiClient(snapshot)}>
         <TvInput>
           <button type="button" onClick={onClick}>
             Lire
           </button>
         </TvInput>
-      </ApiProvider>,
+      </TvApiProvider>,
     );
     screen.getByRole("button", { name: "Lire" }).focus();
     await userEvent.setup().keyboard("{Enter}");

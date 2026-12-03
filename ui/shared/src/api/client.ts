@@ -1,7 +1,26 @@
-import type { SecretKey, SecretStatus, SettingsPatch, SettingsSnapshot, UiEvent } from "../index";
+import type {
+  InputAction,
+  SecretKey,
+  SecretStatus,
+  SettingsPatch,
+  SettingsSnapshot,
+  UiEvent,
+} from "../index";
 
-/** Everything the UIs may ask of the backend. Rejections are `AppError` objects. */
+/**
+ * What both the TV and the phone may ask of the backend, so a component written against
+ * it runs on either device. Rejections are `AppError` objects.
+ */
 export interface ApiClient {
+  /** Same effect as the matching living-room key on the TV (ARCHITECTURE.md section 6). */
+  sendInput(action: InputAction): Promise<void>;
+}
+
+/**
+ * TV-only operations, reachable through Tauri IPC only: the control API exposes no
+ * settings route (ARCHITECTURE.md section 9), so the phone client cannot implement them.
+ */
+export interface TvApiClient extends ApiClient {
   getSettings(): Promise<SettingsSnapshot>;
   updateSettings(patch: SettingsPatch): Promise<SettingsSnapshot>;
   /** Write-only: the value goes in, only a status comes out (C7). */

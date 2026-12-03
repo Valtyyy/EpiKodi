@@ -3,7 +3,6 @@ import { SecretField } from "../settings/SecretField";
 
 export interface StepProps {
   secrets: SecretStatus[];
-  onSecretChange: (status: SecretStatus) => void;
   /** Roving-grid props for focusable items of this step: (local row, column). */
   getGridProps: (row: number, col: number) => GridItemProps;
 }
@@ -17,7 +16,7 @@ export function SourceStep() {
   );
 }
 
-export function TmdbStep({ secrets, onSecretChange, getGridProps }: StepProps) {
+export function TmdbStep({ secrets, getGridProps }: StepProps) {
   const status = secrets.find((s) => s.key === "tmdb_api_key");
   return (
     <>
@@ -25,13 +24,7 @@ export function TmdbStep({ secrets, onSecretChange, getGridProps }: StepProps) {
         Une clé TMDB permet de récupérer affiches et descriptions. Sans elle, la bibliothèque
         fonctionne avec les seuls noms de fichiers.
       </p>
-      {status && (
-        <SecretField
-          status={status}
-          onStatusChange={onSecretChange}
-          getGridProps={(col) => getGridProps(0, col)}
-        />
-      )}
+      {status && <SecretField status={status} getGridProps={(col) => getGridProps(0, col)} />}
     </>
   );
 }

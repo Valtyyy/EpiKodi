@@ -470,16 +470,23 @@ Règles à appliquer :
 La télé et le téléphone partagent des composants grâce à un fournisseur de client, équivalent de `State` côté TypeScript :
 
 ```tsx
-// ui/shared : interface commune, types générés depuis Rust par ts-rs
+// ui/shared : interface commune aux deux appareils, types générés depuis Rust par ts-rs
 export interface ApiClient {
-  listMovies(query: MovieQuery): Promise<Page<MovieDto>>;
-  subscribe(handler: (event: AppEvent) => void): () => void;
+  sendInput(action: InputAction): Promise<void>;
+}
+// Opérations propres à la télé (réglages, secrets, événements UiBridge) : l'API de
+// contrôle n'expose aucune route de paramètres (§9), le téléphone ne peut pas les fournir.
+export interface TvApiClient extends ApiClient {
+  getSettings(): Promise<SettingsSnapshot>;
+  // …
 }
 
-// ui/tv : <ApiProvider client={new TauriApiClient()}>
-// ui/remote : <ApiProvider client={new HttpApiClient()}>
-// tests : <ApiProvider client={fakeClient}>
+// ui/tv : <TvApiProvider client={createTauriApiClient()}>  → useApi() et useTvApi()
+// ui/remote : <ApiProvider client={createHttpApiClient()}> → useApi()
+// tests : <TvApiProvider client={createFakeApiClient(snapshot)}>
 ```
+
+Le fournisseur porte aussi le cache **TanStack Query** (un cache neuf par fournisseur, donc un par test). Une requête rejetée n'est pas relancée : le rejet est une `AppError` décidée par le serveur, la redemander donne la même réponse. Les secrets ne passent pas par `useMutation`, qui conserverait la valeur saisie dans son cache (C7). Seul `ui/tv/src/api/tauri.ts` peut importer `@tauri-apps/*`, ce qu'une règle ESLint impose.
 
 Les erreurs ont un format commun, `{ code, message, field?, suggestion? }`. Les formulaires peuvent ainsi lier l'erreur au champ concerné et proposer une correction, comme l'exige le sujet.
 

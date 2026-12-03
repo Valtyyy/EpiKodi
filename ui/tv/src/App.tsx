@@ -1,11 +1,6 @@
-import { useEffect, useState } from "react";
-import {
-  ApiProvider,
-  useApi,
-  type AppError,
-  type ApiClient,
-  type SettingsSnapshot,
-} from "@om/shared";
+import { useState } from "react";
+import { TvApiProvider, type SettingsSnapshot, type TvApiClient } from "@om/shared";
+import { useSettings } from "./api/settings";
 import { createTauriApiClient } from "./api/tauri";
 import { formatError } from "./format";
 import { TvInput } from "./input/TvInput";
@@ -21,20 +16,14 @@ function needsWizard(snapshot: SettingsSnapshot): boolean {
 }
 
 function Root() {
-  const api = useApi();
-  const [snapshot, setSnapshot] = useState<SettingsSnapshot>();
-  const [error, setError] = useState<string>();
+  const { data: snapshot, error } = useSettings();
   const [wizardDone, setWizardDone] = useState(false);
-
-  useEffect(() => {
-    api.getSettings().then(setSnapshot, (err) => setError(formatError(err as AppError)));
-  }, [api]);
 
   if (error) {
     return (
       <main className="p-8">
         <p role="alert" className="text-tv-md text-danger">
-          {error}
+          {formatError(error)}
         </p>
       </main>
     );
@@ -54,13 +43,13 @@ function Root() {
   return <SettingsScreen />;
 }
 
-function App({ client = tauriClient }: { client?: ApiClient }) {
+function App({ client = tauriClient }: { client?: TvApiClient }) {
   return (
-    <ApiProvider client={client}>
+    <TvApiProvider client={client}>
       <TvInput>
         <Root />
       </TvInput>
-    </ApiProvider>
+    </TvApiProvider>
   );
 }
 
