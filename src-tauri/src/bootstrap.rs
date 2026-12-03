@@ -11,12 +11,23 @@ use om_core::{
 };
 use tauri::Manager;
 
+use crate::ui_bridge::TauriUiBridge;
+
 /// Every service of the application. Add new services here.
 pub struct Services {
     pub events: EventBus,
     pub input: InputService,
     pub ping: PingService,
     pub settings: SettingsService,
+}
+
+/// `build` with the Tauri implementation of `UiBridge`, so `lib.rs` never picks a port
+/// implementation itself (ADR-0003).
+pub async fn build_for_app<R: tauri::Runtime>(
+    data_dir: &Path,
+    app: tauri::AppHandle<R>,
+) -> Services {
+    build(data_dir, Arc::new(TauriUiBridge::new(app))).await
 }
 
 /// Builds the service graph with the real port implementations.
