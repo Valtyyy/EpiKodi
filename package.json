@@ -13,7 +13,8 @@
     "format:check": "prettier --check .",
     "lint": "eslint .",
     "typecheck": "pnpm -r --if-present typecheck",
-    "test": "cargo test --workspace --all-features && pnpm -r test",
+    "test": "cargo test --workspace --all-features && pnpm -r test && pnpm test:eslint",
+    "test:eslint": "node --test eslint.config.test.js",
     "commitlint": "commitlint",
     "prepare": "lefthook install || true"
   },
