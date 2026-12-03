@@ -19,7 +19,15 @@ export function createQueryClient(): QueryClient {
     defaultOptions: {
       // A rejection is an `AppError` decided by the backend: asking again gives the same
       // answer, and the default retries would delay the error message by seconds.
-      queries: { retry: false },
+      // Settings only change through this client, which writes its replies into the
+      // cache: a refetch on focus or remount adds nothing and, if it fails, would turn
+      // a working screen into an error page.
+      queries: {
+        retry: false,
+        staleTime: Infinity,
+        refetchOnWindowFocus: false,
+        refetchOnReconnect: false,
+      },
     },
   });
 }

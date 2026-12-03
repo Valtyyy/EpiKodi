@@ -19,7 +19,8 @@ function Root() {
   const { data: snapshot, error } = useSettings();
   const [wizardDone, setWizardDone] = useState(false);
 
-  if (error) {
+  // A failed refetch keeps the last snapshot: only a first load that failed is fatal.
+  if (error && !snapshot) {
     return (
       <main className="p-8">
         <p role="alert" className="text-tv-md text-danger">

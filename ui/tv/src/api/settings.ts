@@ -14,6 +14,9 @@ export function useUpdateSettings() {
   const api = useTvApi();
   const cache = useQueryClient();
   return useMutation({
+    // Run one after the other: concurrent replies (quick stepper presses) could land out
+    // of order and overwrite a newer snapshot with an older one.
+    scope: { id: "settings" },
     mutationFn: (patch: SettingsPatch) => api.updateSettings(patch),
     onSuccess: (snapshot) => cache.setQueryData(SETTINGS_KEY, snapshot),
   });
