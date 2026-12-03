@@ -488,7 +488,7 @@ export interface TvApiClient extends ApiClient {
 
 Le fournisseur porte aussi le cache **TanStack Query** (un cache neuf par fournisseur, donc un par test). Une requête rejetée n'est pas relancée : le rejet est une `AppError` décidée par le serveur, la redemander donne la même réponse. Les secrets ne passent pas par `useMutation`, qui conserverait la valeur saisie dans son cache (C7). Seul `ui/tv/src/api/tauri.ts` peut importer `@tauri-apps/*`, ce qu'une règle ESLint impose.
 
-Les erreurs ont un format commun, `{ code, message, field?, suggestion? }`. Les formulaires peuvent ainsi lier l'erreur au champ concerné et proposer une correction, comme l'exige le sujet.
+Les erreurs ont un format commun, `{ code, message, field?, suggestion? }`. Les formulaires peuvent ainsi lier l'erreur au champ concerné et proposer une correction, comme l'exige le sujet. Côté interface, `toAppError` ramène tout rejet à ce format (Tauri rejette par une simple chaîne quand une commande ne peut pas s'exécuter). `errorField` rattache l'erreur au champ qu'elle nomme s'il est affiché, sinon au champ en cours de modification, pour qu'aucune erreur ne disparaisse. `FieldError` affiche le message puis la suggestion sous le champ, liés au contrôle par `aria-describedby`.
 
 ## 7. Extensions
 

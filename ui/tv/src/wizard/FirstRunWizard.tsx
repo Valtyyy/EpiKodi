@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { useRovingGrid, type AppError, type SecretStatus } from "@om/shared";
+import { formatError, toAppError, useRovingGrid, type SecretStatus } from "@om/shared";
 import { useUpdateSettings } from "../api/settings";
 import { Button, controlClass } from "../components";
-import { formatError } from "../format";
 import { FIRST_RUN_KEY } from "./constants";
 import { wizardSteps } from "./steps";
 
@@ -42,7 +41,7 @@ export function FirstRunWizard({ secrets, onDone, steps = wizardSteps }: FirstRu
       });
       onDone();
     } catch (err) {
-      setFailure(formatError(err as AppError));
+      setFailure(formatError(toAppError(err)));
     }
   }
 

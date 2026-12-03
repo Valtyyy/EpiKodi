@@ -5,6 +5,8 @@ export type { ButtonProps } from "./Button";
 export { Card } from "./Card";
 export type { CardProps } from "./Card";
 export { Dialog } from "./Dialog";
+export { FieldError } from "./FieldError";
+export type { FieldErrorProps } from "./FieldError";
 export type { DialogProps } from "./Dialog";
 export { List } from "./List";
 export type { ListProps } from "./List";

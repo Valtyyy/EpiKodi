@@ -1,12 +1,12 @@
 import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { GridItemProps, SettingEntry, SettingValue } from "@om/shared";
-import { controlClass } from "../components";
+import type { AppError, GridItemProps, SettingEntry, SettingValue } from "@om/shared";
+import { FieldError, controlClass } from "../components";
 import { KeyboardDialog } from "./KeyboardDialog";
 import { APPLY_LABEL } from "./labels";
 
 export interface FieldProps {
   entry: SettingEntry;
-  error?: string;
+  error?: AppError;
   onCommit: (value: SettingValue) => void;
   gridProps: GridItemProps;
 }
@@ -219,11 +219,7 @@ export function SettingField({ entry, error, onCommit, gridProps }: FieldProps) 
         {APPLY_LABEL[descriptor.apply]}
       </p>
       {note}
-      {error && (
-        <p id={`${id}-error`} className="text-tv-sm text-danger">
-          {error}
-        </p>
-      )}
+      {error && <FieldError id={`${id}-error`} error={error} />}
     </div>
   );
 }

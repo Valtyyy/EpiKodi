@@ -1,9 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { TvApiClient, UiEvent } from "@om/shared";
+import { toAppError, type TvApiClient, type UiEvent } from "@om/shared";
 
 /** Same name as `UI_EVENT` in src-tauri/src/ui_bridge.rs. */
 const UI_EVENT = "ui-event";
+
+/**
+ * Tauri rejects with a plain string when a command is unknown or its arguments do not
+ * deserialize: normalized here so every rejection really is the `AppError` the query
+ * cache and the components are typed against.
+ */
+function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  return invoke<T>(command, args).catch((err: unknown) => {
+    throw toAppError(err);
+  });
+}
 
 /**
  * This module is the only one allowed to import `@tauri-apps/*` (ESLint): components
@@ -11,14 +22,15 @@ const UI_EVENT = "ui-event";
  */
 export function createTauriApiClient(): TvApiClient {
   return {
-    sendInput: (action) => invoke("send_input", { action }),
-    getSettings: () => invoke("get_settings"),
-    updateSettings: (patch) => invoke("update_settings", { patch }),
-    setSecret: (key, value) => invoke("set_secret", { key, value }),
-    clearSecret: (key) => invoke("clear_secret", { key }),
+    sendInput: (action) => call("send_input", { action }),
+    getSettings: () => call("get_settings"),
+    updateSettings: (patch) => call("update_settings", { patch }),
+    setSecret: (key, value) => call("set_secret", { key, value }),
+    clearSecret: (key) => call("clear_secret", { key }),
     onUiEvent: (listener) => {
-      const unlisten = listen<UiEvent>(UI_EVENT, (e) => listener(e.payload));
-      return () => void unlisten.then((stop) => stop());
+      // Rejects outside Tauri (`pnpm dev` in a browser): no backend, so no events.
+      const unlisten = listen<UiEvent>(UI_EVENT, (e) => listener(e.payload)).catch(() => undefined);
+      return () => void unlisten.then((stop) => stop?.());
     },
   };
 }

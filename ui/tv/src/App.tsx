@@ -1,9 +1,8 @@
 import { useState } from "react";
-import { TvApiProvider, type SettingsSnapshot, type TvApiClient } from "@om/shared";
+import { TvApiProvider, formatError, type SettingsSnapshot, type TvApiClient } from "@om/shared";
 import { useSettings } from "./api/settings";
 import { createTauriApiClient } from "./api/tauri";
 import { AnnouncerProvider } from "./components";
-import { formatError } from "./format";
 import { TvInput } from "./input/TvInput";
 import { SettingsScreen } from "./settings/SettingsScreen";
 import { FIRST_RUN_KEY } from "./wizard/constants";
@@ -20,7 +19,8 @@ function Root() {
   const { data: snapshot, error } = useSettings();
   const [wizardDone, setWizardDone] = useState(false);
 
-  if (error) {
+  // A failed refetch keeps the last snapshot: only a first load that failed is fatal.
+  if (error && !snapshot) {
     return (
       <main className="p-8">
         <p role="alert" className="text-tv-md text-danger">

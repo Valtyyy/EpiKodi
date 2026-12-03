@@ -3,7 +3,16 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { axeViolations } from "../test/axe";
-import { AnnouncerProvider, Button, Card, Dialog, List, useAnnounce, type Politeness } from ".";
+import {
+  AnnouncerProvider,
+  Button,
+  Card,
+  Dialog,
+  FieldError,
+  List,
+  useAnnounce,
+  type Politeness,
+} from ".";
 
 describe("Button", () => {
   it("is a native button that does not submit forms", () => {
@@ -239,5 +248,40 @@ describe("Dialog", () => {
   it("has no axe violations while open", async () => {
     await openDialog();
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+});
+
+describe("FieldError", () => {
+  const error = {
+    code: "validation",
+    message: "Texte trop long.",
+    field: "room",
+    suggestion: "40 caractères au maximum.",
+  };
+
+  it("describes its control with the message, then the fix", () => {
+    render(
+      <>
+        <Button aria-invalid="true" aria-describedby="room-error">
+          Pièce
+        </Button>
+        <FieldError id="room-error" error={error} />
+      </>,
+    );
+    expect(screen.getByRole("button", { name: "Pièce" })).toHaveAccessibleDescription(
+      "Texte trop long. 40 caractères au maximum.",
+    );
+  });
+
+  it("shows no suggestion line when there is none", () => {
+    const { container } = render(
+      <FieldError id="e" error={{ code: "storage", message: "Disque plein." }} />,
+    );
+    expect(container.querySelectorAll("p")).toHaveLength(1);
+  });
+
+  it("has no axe violations", async () => {
+    const { container } = render(<FieldError id="e" error={error} />);
+    expect(await axeViolations(container)).toEqual([]);
   });
 });

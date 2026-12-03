@@ -6,7 +6,7 @@ import {
   type SettingEntry,
   type SettingsSnapshot,
 } from "@om/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AnnouncerProvider } from "../components";
 import { axeViolations } from "../test/axe";
 import { SettingsScreen } from "./SettingsScreen";
@@ -153,10 +153,63 @@ describe("SettingsScreen", () => {
     await user.keyboard("{ArrowRight}");
     await waitFor(() => expect(spin).toHaveAttribute("aria-invalid", "true"));
     expect(spin).toHaveAttribute("aria-valuenow", "31000");
-    expect(spin).toHaveAccessibleDescription(/comprise entre 29000 et 31000/);
+    // Message and suggestion are both read with the field and both shown under it.
+    expect(spin).toHaveAccessibleDescription(
+      /Valeur hors limites\. Saisissez un entier entre 29000 et 31000, par pas de 1000\./,
+    );
+    expect(screen.getByText("Valeur hors limites.")).toBeVisible();
+    expect(
+      screen.getByText("Saisissez un entier entre 29000 et 31000, par pas de 1000."),
+    ).toBeVisible();
     // A successful change clears the error.
     await user.keyboard("{ArrowLeft}");
     await waitFor(() => expect(spin).not.toHaveAttribute("aria-invalid"));
+    expect(screen.queryByText("Valeur hors limites.")).toBeNull();
+  });
+
+  it("puts an error on the field it names, not on the one being edited", async () => {
+    const { user, client } = setup();
+    vi.spyOn(client, "updateSettings").mockRejectedValueOnce({
+      code: "validation",
+      message: "Incompatible avec la barre de titre.",
+      field: "interface.window_decorations",
+      suggestion: "Désactivez d'abord la barre de titre.",
+    });
+    const spin = await screen.findByRole("spinbutton", { name: "Délai réseau" });
+    spin.focus();
+    await user.keyboard("{ArrowLeft}");
+    const sw = screen.getByRole("switch", { name: "Barre de titre" });
+    await waitFor(() => expect(sw).toHaveAttribute("aria-invalid", "true"));
+    expect(sw).toHaveAccessibleDescription(/Désactivez d'abord la barre de titre\./);
+    expect(spin).not.toHaveAttribute("aria-invalid");
+  });
+
+  it("keeps an error naming no shown field on the field being edited", async () => {
+    const { user, client } = setup();
+    vi.spyOn(client, "updateSettings").mockRejectedValueOnce({
+      code: "storage",
+      message: "Base de données indisponible.",
+      suggestion: "Vérifiez l'espace disque.",
+    });
+    const spin = await screen.findByRole("spinbutton", { name: "Délai réseau" });
+    spin.focus();
+    await user.keyboard("{ArrowLeft}");
+    await waitFor(() => expect(spin).toHaveAttribute("aria-invalid", "true"));
+    expect(spin).toHaveAccessibleDescription(/Base de données indisponible\. Vérifiez/);
+    expect(screen.getByRole("status", { name: "Annonces" })).toHaveTextContent(
+      "Base de données indisponible. Vérifiez l'espace disque.",
+    );
+  });
+
+  it("shows something readable when the backend rejects with a bare string", async () => {
+    const { user, client } = setup();
+    vi.spyOn(client, "updateSettings").mockRejectedValueOnce(
+      "invalid args `patch` for command `update_settings`",
+    );
+    const sw = await screen.findByRole("switch", { name: "Barre de titre" });
+    sw.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(sw).toHaveAccessibleDescription(/invalid args `patch`/));
   });
 
   it("moves focus between fields with Up/Down", async () => {

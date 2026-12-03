@@ -47,6 +47,10 @@ export default tseslint.config(
             "CallExpression[callee.name='createElement'][arguments.0.value=/^(video|audio)$/i]",
             "CallExpression[callee.property.name='createElement'][arguments.0.value=/^(video|audio)$/i]",
             "CallExpression[callee.property.name='createElementNS'][arguments.1.value=/^(video|audio)$/i]",
+            // Same calls with a template literal: `video` has no `.value`, only quasis.
+            "CallExpression[callee.name='createElement'][arguments.0.quasis.0.value.raw=/^(video|audio)$/i]",
+            "CallExpression[callee.property.name='createElement'][arguments.0.quasis.0.value.raw=/^(video|audio)$/i]",
+            "CallExpression[callee.property.name='createElementNS'][arguments.1.quasis.0.value.raw=/^(video|audio)$/i]",
           ].join(", "),
           message: "C1: <video>/<audio> are forbidden, playback goes through libmpv.",
         },

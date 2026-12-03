@@ -10,26 +10,39 @@ import type {
 } from "../index";
 import type { TvApiClient } from "./client";
 
-function invalid(field: string, message: string): AppError {
-  return { code: "invalid", message, field };
+/** Mirrors `env_var_name` (crates/core/src/settings/service.rs). */
+const envVarName = (key: string) => `OPEN_MOSAIK_${key.toUpperCase().replace(/\./g, "_")}`;
+const removeEnv = (name: string) => `Retirez la variable ${name} pour pouvoir le modifier.`;
+
+/** Same shape as Rust's `AppError::validation(...).with_suggestion(...)`. */
+function invalid(field: string, message: string, suggestion?: string): AppError {
+  return { code: "validation", message, field, suggestion };
 }
 
 function validate(entry: SettingEntry, value: SettingValue): AppError | null {
   const { key, kind } = entry.descriptor;
   if (entry.locked_reason !== undefined || entry.source === "env") {
-    return invalid(key, entry.locked_reason ?? "Réglage imposé par l'environnement");
+    return invalid(key, "Réglage imposé par l'environnement.", removeEnv(envVarName(key)));
   }
-  if (kind.type !== value.type) return invalid(key, "Type de valeur incorrect");
+  // Messages and suggestions copied from SettingKind::validate (crates/core/src/settings/model.rs).
+  if (kind.type !== value.type) return invalid(key, "Type de valeur incorrect.");
   if (kind.type === "int" && value.type === "int") {
-    if (!Number.isInteger(value.value) || value.value < kind.min || value.value > kind.max) {
-      return invalid(key, `La valeur doit être comprise entre ${kind.min} et ${kind.max}`);
+    const step = Math.max(kind.step, 1);
+    const v = value.value;
+    if (!Number.isInteger(v) || v < kind.min || v > kind.max || (v - kind.min) % step !== 0) {
+      const by = step > 1 ? `, par pas de ${step}` : "";
+      return invalid(
+        key,
+        "Valeur hors limites.",
+        `Saisissez un entier entre ${kind.min} et ${kind.max}${by}.`,
+      );
     }
   }
   if (kind.type === "choice" && value.type === "choice" && !kind.options.includes(value.value)) {
-    return invalid(key, "Choix inconnu");
+    return invalid(key, "Choix inconnu.", `Valeurs possibles : ${kind.options.join(", ")}.`);
   }
   if (kind.type === "text" && value.type === "text" && value.value.length > kind.max_len) {
-    return invalid(key, `Au plus ${kind.max_len} caractères`);
+    return invalid(key, "Texte trop long.", `${kind.max_len} caractères au maximum.`);
   }
   return null;
 }
@@ -54,7 +67,9 @@ export function createFakeApiClient(initial: SettingsSnapshot) {
   };
   const lockError = (key: SecretKey): AppError | null => {
     const s = snapshot.secrets.find((x) => x.key === key);
-    if (s?.state === "env_locked") return invalid(key, "Secret imposé par l'environnement");
+    if (s?.state === "env_locked") {
+      return invalid(key, "Secret imposé par l'environnement.", removeEnv(envVarName(key)));
+    }
     return null;
   };
 
@@ -72,7 +87,7 @@ export function createFakeApiClient(initial: SettingsSnapshot) {
     updateSettings: async (patch) => {
       for (const change of patch.changes) {
         const entry = snapshot.entries.find((e) => e.descriptor.key === change.key);
-        if (!entry) throw invalid(change.key, "Réglage inconnu");
+        if (!entry) throw invalid(change.key, "Réglage inconnu.");
         const err = validate(entry, change.value);
         if (err) throw err;
       }
@@ -87,7 +102,13 @@ export function createFakeApiClient(initial: SettingsSnapshot) {
     setSecret: async (key, value) => {
       const err = lockError(key);
       if (err) throw err;
-      if (value.length === 0) throw invalid(key, "La valeur est vide");
+      if (value.length === 0) {
+        throw invalid(
+          key,
+          "La valeur ne peut pas être vide.",
+          "Saisissez la valeur, ou utilisez « Effacer » pour la retirer.",
+        );
+      }
       secretValues.set(key, value);
       return setStatus(key, {
         configured: true,

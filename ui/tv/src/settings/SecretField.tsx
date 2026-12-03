@@ -1,8 +1,14 @@
 import { useId, useState } from "react";
-import { useTvApi, type AppError, type GridItemProps, type SecretStatus } from "@om/shared";
+import {
+  formatError,
+  toAppError,
+  useTvApi,
+  type AppError,
+  type GridItemProps,
+  type SecretStatus,
+} from "@om/shared";
 import { useStoreSecretStatus } from "../api/settings";
-import { Button, useAnnounce } from "../components";
-import { formatError } from "../format";
+import { Button, FieldError, useAnnounce } from "../components";
 import { KeyboardDialog } from "./KeyboardDialog";
 import { secretLabel, secretStateText } from "./labels";
 
@@ -21,7 +27,7 @@ export function SecretField({ status, getGridProps }: SecretFieldProps) {
   const storeStatus = useStoreSecretStatus();
   const id = useId();
   const [editing, setEditing] = useState(false);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<AppError>();
   const announce = useAnnounce();
   const label = secretLabel(status.key);
   const writable = status.state === "ok";
@@ -34,9 +40,9 @@ export function SecretField({ status, getGridProps }: SecretFieldProps) {
       storeStatus(next);
       announce(done(next));
     } catch (err) {
-      const msg = formatError(err as AppError);
-      setError(msg);
-      announce(msg);
+      const e = toAppError(err);
+      setError(e);
+      announce(formatError(e));
     }
   }
 
@@ -75,11 +81,7 @@ export function SecretField({ status, getGridProps }: SecretFieldProps) {
           Effacer
         </Button>
       </div>
-      {error && (
-        <p id={`${id}-error`} className="text-tv-sm text-danger">
-          {error}
-        </p>
-      )}
+      {error && <FieldError id={`${id}-error`} error={error} />}
       {editing && (
         <KeyboardDialog
           label={label}

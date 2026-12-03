@@ -1,12 +1,7 @@
-import type { ApiClient, AppError } from "@om/shared";
+import { isAppError, type ApiClient, type AppError } from "@om/shared";
 
 /** Same origin as the page: the axum control API serves both (ARCHITECTURE.md section 8). */
 const BASE = "/api/v1";
-
-function isAppError(value: unknown): value is AppError {
-  const v = value as Partial<AppError> | null;
-  return typeof v?.code === "string" && typeof v.message === "string";
-}
 
 /**
  * POSTs JSON and rejects with an `AppError`, like the Tauri client, so components handle
