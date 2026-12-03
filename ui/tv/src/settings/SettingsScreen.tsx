@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useRovingGrid, type AppError, type SettingValue } from "@om/shared";
 import { useSettings, useUpdateSettings } from "../api/settings";
+import { useAnnounce } from "../components";
 import { formatError } from "../format";
 import { SettingField } from "./Field";
 import { SecretField } from "./SecretField";
@@ -13,7 +14,7 @@ export function SettingsScreen() {
   const snapshot = settings.data;
   const loadError = settings.error ? formatError(settings.error) : undefined;
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [announcement, setAnnouncement] = useState("");
+  const announce = useAnnounce();
 
   const visible = snapshot?.entries.filter((e) => e.descriptor.visible) ?? [];
   const secrets = snapshot?.secrets ?? [];
@@ -33,12 +34,12 @@ export function SettingsScreen() {
     try {
       await updateSettings.mutateAsync({ changes: [{ key, value }] });
       setErrors((e) => ({ ...e, [key]: "" }));
-      setAnnouncement(`${label} enregistré`);
+      announce(`${label} enregistré`);
     } catch (err) {
       const e = err as AppError;
       const msg = formatError(e);
       setErrors((prev) => ({ ...prev, [e.field ?? key]: msg }));
-      setAnnouncement(msg);
+      announce(msg);
     }
   }
 
@@ -97,10 +98,6 @@ export function SettingsScreen() {
           })}
         </section>
       )}
-      {/* aria-live may not reach Orca under WebKitGTK (spike 2.5); an Announcer port adds a fallback. */}
-      <p role="status" aria-live="polite" aria-label="Annonces" className="sr-only">
-        {announcement}
-      </p>
     </main>
   );
 }

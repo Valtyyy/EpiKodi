@@ -7,6 +7,7 @@ import {
   type SettingsSnapshot,
 } from "@om/shared";
 import { describe, expect, it } from "vitest";
+import { AnnouncerProvider } from "../components";
 import { axeViolations } from "../test/axe";
 import { SettingsScreen } from "./SettingsScreen";
 
@@ -84,7 +85,9 @@ function setup(snap = snapshot()) {
   const user = userEvent.setup();
   const utils = render(
     <TvApiProvider client={client}>
-      <SettingsScreen />
+      <AnnouncerProvider>
+        <SettingsScreen />
+      </AnnouncerProvider>
     </TvApiProvider>,
   );
   return { client, user, ...utils };
@@ -180,7 +183,7 @@ describe("SettingsScreen", () => {
     expect(document.body.innerHTML).not.toContain(SECRET);
     expect(document.body.textContent).not.toContain(SECRET);
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByRole("status", { name: "Annonce Clé API TMDB" })).toHaveTextContent(
+    expect(screen.getByRole("status", { name: "Annonces" })).toHaveTextContent(
       "Clé API TMDB enregistrée",
     );
     // Focus returns to the opener.

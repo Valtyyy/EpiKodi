@@ -7,6 +7,7 @@ import {
   type SettingsSnapshot,
 } from "@om/shared";
 import { describe, expect, it, vi } from "vitest";
+import { AnnouncerProvider } from "../components";
 import { SettingsScreen } from "../settings/SettingsScreen";
 import { TvInput } from "./TvInput";
 
@@ -48,7 +49,9 @@ function setup() {
   render(
     <TvApiProvider client={client}>
       <TvInput>
-        <SettingsScreen />
+        <AnnouncerProvider>
+          <SettingsScreen />
+        </AnnouncerProvider>
       </TvInput>
     </TvApiProvider>,
   );

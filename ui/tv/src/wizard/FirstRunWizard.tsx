@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useRovingGrid, type AppError, type SecretStatus } from "@om/shared";
 import { useUpdateSettings } from "../api/settings";
+import { Button, controlClass } from "../components";
 import { formatError } from "../format";
-import { controlClass } from "../settings/Field";
 import { FIRST_RUN_KEY } from "./constants";
 import { wizardSteps } from "./steps";
 
@@ -57,9 +57,9 @@ export function FirstRunWizard({ secrets, onDone, steps = wizardSteps }: FirstRu
           La fin de l'assistant n'a pas pu être enregistrée : il s'affichera de nouveau au prochain
           lancement. Vous pouvez continuer.
         </p>
-        <button ref={continueBtn} type="button" className={`${controlClass} mt-6`} onClick={onDone}>
+        <Button ref={continueBtn} className={`${controlClass} mt-6`} onClick={onDone}>
           Continuer
-        </button>
+        </Button>
       </main>
     );
   }
@@ -88,31 +88,20 @@ export function FirstRunWizard({ secrets, onDone, steps = wizardSteps }: FirstRu
         />
       </section>
       <div className="flex gap-3">
-        <button
-          type="button"
-          className={controlClass}
-          onClick={next}
-          {...grid.getItemProps(actionsRow, 0)}
-        >
+        <Button onClick={next} {...grid.getItemProps(actionsRow, 0)}>
           Passer cette étape
-        </button>
-        <button
-          type="button"
-          className={controlClass}
-          onClick={next}
-          {...grid.getItemProps(actionsRow, 1)}
-        >
+        </Button>
+        <Button onClick={next} {...grid.getItemProps(actionsRow, 1)}>
           {last ? "Terminer" : "Suivant"}
-        </button>
+        </Button>
       </div>
-      <button
-        type="button"
+      <Button
         className={`${controlClass} mt-6`}
         onClick={() => void complete()}
         {...grid.getItemProps(actionsRow + 1, 0)}
       >
         Passer l'assistant
-      </button>
+      </Button>
     </main>
   );
 }

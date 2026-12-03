@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { focusRing, useRovingGrid } from "@om/shared";
+import { useAnnounce } from "../components";
 import { LAYOUTS, LAYOUT_LABEL, charName, type KeyDef, type LayoutId } from "./layouts";
 
 export interface VirtualKeyboardProps {
@@ -29,7 +30,7 @@ export function VirtualKeyboard({
 }: VirtualKeyboardProps) {
   const [layout, setLayout] = useState<LayoutId>("letters");
   const [shift, setShift] = useState(false);
-  const [announcement, setAnnouncement] = useState({ text: "", n: 0 });
+  const announce = useAnnounce();
   const labelId = useId();
 
   const rows = LAYOUTS[layout];
@@ -46,10 +47,6 @@ export function VirtualKeyboard({
     // focusActive changes on every focus move; only the layout should retrigger this.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layout]);
-
-  // aria-live may not reach Orca under WebKitGTK (spike 2.5); a later Announcer port adds a
-  // fallback. Keying the node by `n` remounts it so identical consecutive messages are re-read.
-  const announce = (text: string) => setAnnouncement((a) => ({ text, n: a.n + 1 }));
 
   function insert(char: string) {
     if (maxLength !== undefined && value.length >= maxLength) {
@@ -177,9 +174,6 @@ export function VirtualKeyboard({
           </div>
         ))}
       </div>
-      <p aria-live="polite" role="status" className="sr-only">
-        <span key={announcement.n}>{announcement.text}</span>
-      </p>
     </section>
   );
 }

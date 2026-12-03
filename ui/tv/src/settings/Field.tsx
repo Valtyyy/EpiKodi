@@ -1,12 +1,8 @@
 import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
-import { focusRing, type GridItemProps, type SettingEntry, type SettingValue } from "@om/shared";
+import type { GridItemProps, SettingEntry, SettingValue } from "@om/shared";
+import { controlClass } from "../components";
 import { KeyboardDialog } from "./KeyboardDialog";
 import { APPLY_LABEL } from "./labels";
-
-export const controlClass =
-  "min-h-16 rounded-lg bg-surface-raised px-6 py-3 text-tv-md text-content " +
-  `${focusRing} focus:bg-accent focus:text-accent-content ` +
-  "aria-disabled:opacity-70";
 
 export interface FieldProps {
   entry: SettingEntry;
