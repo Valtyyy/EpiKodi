@@ -105,6 +105,10 @@ async fn locates_files_as_local_paths() {
         p.locate(&entry("Films")).await,
         Err(SourceError::NotFound(entry("Films")))
     );
+    assert_eq!(
+        p.locate(&entry("Films/b.mkv/x")).await,
+        Err(SourceError::NotFound(entry("Films/b.mkv/x")))
+    );
 }
 
 #[tokio::test]
