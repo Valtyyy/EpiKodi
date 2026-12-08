@@ -8,7 +8,8 @@ Design source of truth: [ARCHITECTURE.md](ARCHITECTURE.md) (§1 constraints C1 t
 
 ```text
 crates/core         domain, services, ports. NO native dependency (no Tauri, GTK, libmpv)
-crates/infra        SQLite, SMB, TMDB, MusicBrainz, secrets, images
+crates/infra        SMB, TMDB, MusicBrainz, secrets, images, system clock
+crates/repo         om-repo: SQLite, migrations, repositories (ADR-0009)
 crates/player-mpv   PlayerEngine via libmpv
 crates/remote-api   axum router + stream gateway
 crates/ext-host     binary: QuickJS + sandbox (one process per extension)
@@ -20,7 +21,7 @@ ui/shared           generated types (ts-rs), API client, common components
 spikes/             throwaway experiments, OUTSIDE the Cargo workspace
 ```
 
-Dependency direction: `src-tauri → {infra, player-mpv, remote-api} → core`. The root npm package is `open-mosaik`; crates are named `om-*` (e.g. `om-core`).
+Dependency direction: `src-tauri → {infra, om-repo, player-mpv, remote-api} → core`. The root npm package is `open-mosaik`; crates are named `om-*` (e.g. `om-core`).
 
 ## Commands
 

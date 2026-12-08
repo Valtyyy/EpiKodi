@@ -1,6 +1,6 @@
 # Main flows
 
-<sub>/code-diagram · 2026-11-26 · feat/epic-04-4-input-action @ 820619a + uncommitted #30 work</sub>
+<sub>/code-diagram · 2026-12-08 · feat/epic-05-2-repositories @ 922c183 + uncommitted #37 work</sub>
 
 ## Startup
 
@@ -8,21 +8,22 @@
 sequenceDiagram
     participant T as Tauri setup
     participant B as bootstrap
-    participant DB as SqliteSettingsRepository
+    participant R as om_repo
     participant S as SettingsService
     participant W as Window
     participant UI as ui/tv main.tsx
 
     T->>B: build(data_dir, TauriUiBridge)
-    B->>DB: open(open-mosaik.db)
+    B->>R: open(open-mosaik.db, SystemClock)
     alt database unavailable
-        DB-->>B: AppError
-        B->>B: in-memory SQLite + "storage" warning
+        R-->>B: AppError
+        B->>R: open_in_memory() for every repository
+        B->>B: "storage" warning
     else opened
-        DB-->>B: repository
+        R-->>B: Repositories (one pool, six repositories)
     end
-    B->>S: load_with_warnings()
-    S->>DB: load_all()
+    B->>S: load_with_warnings(repos.settings)
+    S->>R: settings.load_all()
     B-->>T: Services
     T->>T: register(): manage() each service
     T->>W: build window (decorations from settings)
@@ -36,7 +37,7 @@ sequenceDiagram
     end
 ```
 
-Files: src-tauri/src/lib.rs:15, src-tauri/src/bootstrap.rs:27, src-tauri/src/bootstrap.rs:87, ui/tv/src/main.tsx:10, ui/shared/src/theme/theme.ts:54
+Files: src-tauri/src/lib.rs:15, src-tauri/src/bootstrap.rs:38, crates/repo/src/lib.rs:26, crates/repo/src/db.rs:60, ui/tv/src/main.tsx:10, ui/shared/src/theme/theme.ts:54
 
 ## Read settings
 
@@ -92,7 +93,7 @@ sequenceDiagram
     end
 ```
 
-Files: ui/tv/src/settings/SettingsScreen.tsx:41, src-tauri/src/commands/settings.rs:13, crates/core/src/settings/service.rs:311, crates/infra/src/settings_repository.rs:39
+Files: ui/tv/src/settings/SettingsScreen.tsx:41, src-tauri/src/commands/settings.rs:13, crates/core/src/settings/service.rs:311, crates/repo/src/settings.rs:39
 
 ## Input: keyboard and UiBridge
 
@@ -109,7 +110,7 @@ sequenceDiagram
 
     alt living-room keyboard
         U->>El: keydown
-    else phone remote (caller: route #80)
+    else send_input command (phone route POST /api/v1/input not yet built)
         In->>Br: send(UiEvent::Input)
         Br->>TV: emit("ui-event")
         TV->>H: dispatch(action)
@@ -138,5 +139,5 @@ Files: crates/core/src/input.rs:35, src-tauri/src/ui_bridge.rs:20, ui/tv/src/inp
 - Phone pairing, `POST /api/v1/pair`: ARCHITECTURE.md §8.
 - Play a movie from the phone, `POST /player/load` → PlaybackService → PlayerEngine: §8.
 - SMB playback through the local stream gateway: §5.3.
-- Source scan and metadata (TMDB, MusicBrainz): §4, §5.
+- Source scan (repositories ready, no `ScanService` yet) and metadata (TMDB, MusicBrainz): §4, §5.
 - Live state, `WS /api/v1/events`: §8.

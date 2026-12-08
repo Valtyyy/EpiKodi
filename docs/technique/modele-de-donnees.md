@@ -1,10 +1,10 @@
 # Modèle de données
 
-Dictionnaire des champs de la base SQLite. Vue d'ensemble et diagramme : [ARCHITECTURE.md §10](../../ARCHITECTURE.md#10-modèle-de-données). Source de vérité : les migrations de `crates/infra/migrations/`.
+Dictionnaire des champs de la base SQLite. Vue d'ensemble et diagramme : [ARCHITECTURE.md §10](../../ARCHITECTURE.md#10-modèle-de-données). Source de vérité : les migrations de `crates/repo/migrations/`.
 
 ## Ouverture et migrations
 
-- `infra::db::open` ouvre le fichier `open-mosaik.db` en mode **WAL**, avec les clés étrangères actives, puis applique les migrations en attente (`sqlx::migrate!`).
+- `om_repo::db::open` ouvre le fichier `open-mosaik.db` en mode **WAL**, avec les clés étrangères actives, puis applique les migrations en attente (`sqlx::migrate!`).
 - Chaque migration est versionnée par son préfixe (`0001_`, `0002_`…). `sqlx` enregistre les versions appliquées et leur somme de contrôle dans `_sqlx_migrations`, et exécute chaque migration dans une transaction.
 - **Une migration fusionnée n'est jamais modifiée** : sa somme de contrôle changerait et l'ouverture des bases existantes échouerait. Toute évolution passe par une nouvelle migration.
 - **Les scripts sont idempotents** : chaque `CREATE` porte `IF NOT EXISTS`. Rejouer un script sur une base déjà à jour ne change rien et ne perd aucune donnée (test `migration_scripts_are_idempotent`).

@@ -1,6 +1,6 @@
 # ADR 0001 : Application Tauri 2 et découpage en crates Cargo
 
-- **Statut :** Accepté
+- **Statut :** Accepté ; remplacé partiellement par [ADR-0009](0009-persistance-dans-om-repo.md) (SQLite quitte `infra`)
 - **Date :** 2026-11-11
 - **Références :** `ARCHITECTURE.md` §1 (C1, C2, C4, C5), §2 (« Découpage du dépôt »), §5.2, §7, §11, §13, §14 (ADR-001)
 

@@ -81,11 +81,11 @@ La valeur enregistrée reste dans la base, mais elle est ignorée tant que la va
 - Une **table illisible** (`load_all` en erreur) donne les valeurs par défaut et un avertissement de clé `storage`.
 - `SettingsService::load` renvoie toujours un `Self`, jamais une erreur. `SettingsService::load_with_warnings` accepte en plus des avertissements déjà connus de l'appelant. Un avertissement disparaît dès que la clé est mise à jour par `update()`.
 
-**Base de réglages inaccessible.** `bootstrap::build` ne renvoie plus d'erreur. Si la base ne s'ouvre pas (création du dossier de données, ouverture SQLite ou migrations), la racine de composition :
+**Base de données inaccessible.** `bootstrap::build` ne renvoie plus d'erreur. Si la base ne s'ouvre pas (création du dossier de données, ouverture SQLite ou migrations), la racine de composition :
 
-1. ouvre une base SQLite `:memory:` (`infra::db::open_in_memory`) ;
-2. si cela échoue aussi, utilise un `MemorySettingsRepository` ;
-3. ajoute l'avertissement de clé `storage` : « Base de réglages inaccessible : <cause>. Les modifications ne seront pas conservées. »
+1. ouvre une base SQLite `:memory:` (`om_repo::open_in_memory`), qui sert à tous les repositories ([ADR-0009](0009-persistance-dans-om-repo.md)) ;
+2. si cela échoue aussi, utilise les faux `MemoryRepositories` ;
+3. ajoute l'avertissement de clé `storage` : « Base de données inaccessible : <cause>. Les modifications ne seront pas conservées. »
 
 Les réglages fonctionnent alors en mémoire, pour la session seulement. L'application démarre, et l'utilisateur voit l'avertissement dans l'écran Paramètres.
 
@@ -129,9 +129,9 @@ La règle de vérification est une revue : ajouter au catalogue une clé corresp
 ### 8. Persistance
 
 - **Base.** SQLite via `sqlx` 0.9 (contrainte `0.9` dans le `Cargo.toml` racine ; la version exacte est fixée par `Cargo.lock`), avec les features `sqlite`, `runtime-tokio`, `migrate` et `macros`.
-- **Ouverture.** `crates/infra/src/db.rs` ouvre `open-mosaik.db` dans le répertoire de données de l'application, en mode WAL, avec les clés étrangères activées et un pool de 5 connexions. Les tests utilisent `:memory:` avec une seule connexion.
+- **Ouverture.** `crates/repo/src/db.rs` ouvre `open-mosaik.db` dans le répertoire de données de l'application, en mode WAL, avec les clés étrangères activées et un pool de 5 connexions. Les tests et le repli utilisent `:memory:` avec une seule connexion, jamais fermée : la base en mémoire disparaît avec sa dernière connexion.
 - **Port.** `SettingsRepository` expose `load_all` et `save_many`. `save_many` écrit tout le lot dans une transaction. `save`, pour une seule clé, en est une méthode par défaut.
-- **Migrations.** `crates/infra/migrations/0001_setting.sql` crée la table `setting(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL, updated_at INTEGER NOT NULL)`.
+- **Migrations.** `crates/repo/migrations/0001_setting.sql` crée la table `setting(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL, updated_at INTEGER NOT NULL)`.
 - **Format.** `value` contient le JSON de `SettingValue`, par exemple `{"type":"bool","value":false}`. L'écriture est un `INSERT … ON CONFLICT(key) DO UPDATE`, dans la transaction de `save_many`. `updated_at` vient du port `Clock`.
 
 **Fichier `.env`.** `.gitignore` ignore `.env` et `.env.*`, sauf `.env.example`, conformément à `ARCHITECTURE.md` §12. Le fichier `.env.example` (racine du dépôt) liste les variables `OPEN_MOSAIK_*` ci-dessus, commentées.
