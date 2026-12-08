@@ -1,5 +1,10 @@
 //! In-memory fakes of ports, reusable by other crates' tests.
 
+pub mod contract;
+mod repositories;
+
+pub use repositories::MemoryRepositories;
+
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

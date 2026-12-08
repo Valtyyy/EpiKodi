@@ -1,0 +1,558 @@
+//! Behaviour every [`Repositories`] implementation must have. The in-memory
+//! fakes and the SQLite repositories run the same cases, so a service tested
+//! against the fakes behaves the same in production.
+//!
+//! Use [`crate::repository_contract_tests!`] with an `async fn(Arc<ManualClock>) -> Repositories`
+//! that returns a fresh, empty set on each call.
+
+use std::sync::Arc;
+
+use serde_json::json;
+
+use super::ManualClock;
+use crate::repository::{CONFLICT, NOT_FOUND};
+use crate::{
+    AppError, ExtensionStatus, MediaKind, NewDevice, NewExtension, NewMediaFile, NewMediaItem,
+    NewSource, Repositories, SourceKind, SourceUpdate,
+};
+
+/// Expands to one `#[tokio::test]` per contract case. The calling crate needs
+/// `tokio` with the `macros` and `rt` features in its dev-dependencies.
+#[macro_export]
+macro_rules! repository_contract_tests {
+    ($factory:path) => {
+        $crate::repository_contract_tests!(@cases $factory;
+            source_crud,
+            source_insert_conflicts_and_unknown_extension,
+            source_generation_and_scan_stamp,
+            source_operations_on_unknown_id_are_not_found,
+            upsert_keeps_id_and_link_and_clears_missing,
+            upsert_is_atomic_and_needs_a_source,
+            mark_missing_only_stamps_unseen_present_files,
+            purge_removes_old_missing_files_but_keeps_works_and_progress,
+            deleting_a_source_removes_its_files,
+            items_insert_get_and_link,
+            progress_save_get_clear,
+            devices_lifecycle,
+            devices_reject_duplicate_id_or_token,
+            extensions_lifecycle_and_cascade,
+        );
+    };
+    (@cases $factory:path; $($case:ident),* $(,)?) => {
+        $(
+            #[tokio::test]
+            async fn $case() {
+                $crate::testing::contract::$case($factory).await;
+            }
+        )*
+    };
+}
+
+const START_MS: u64 = 1_000;
+
+fn assert_code<T: std::fmt::Debug>(result: Result<T, AppError>, code: &str) {
+    match result {
+        Err(e) => assert_eq!(e.code, code, "unexpected error {e:?}"),
+        Ok(v) => panic!("expected a {code} error, got {v:?}"),
+    }
+}
+
+async fn setup<F, Fut>(make: F) -> (Repositories, Arc<ManualClock>)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let clock = Arc::new(ManualClock::new(START_MS));
+    (make(clock.clone()).await, clock)
+}
+
+fn local(id: &str, name: &str) -> NewSource {
+    NewSource {
+        id: id.into(),
+        kind: SourceKind::Local,
+        name: name.into(),
+        location: format!("/srv/{id}"),
+        credential_ref: None,
+    }
+}
+
+fn file(id: &str, rel_path: &str, size: u64) -> NewMediaFile {
+    NewMediaFile {
+        id: id.into(),
+        rel_path: rel_path.into(),
+        size,
+        mtime_ms: 10,
+    }
+}
+
+fn movie(id: &str) -> NewMediaItem {
+    NewMediaItem {
+        id: id.into(),
+        kind: MediaKind::Movie,
+        title: "Le Voyage".into(),
+        sort_title: "voyage".into(),
+        duration_ms: Some(5_400_000),
+    }
+}
+
+fn extension(id: &str, version: &str) -> NewExtension {
+    NewExtension {
+        id: id.into(),
+        name: "Films libres".into(),
+        version: version.into(),
+        enabled: true,
+        granted_permissions: json!({ "fetch": ["archive.org"] }),
+        status: ExtensionStatus::Enabled,
+    }
+}
+
+pub async fn source_crud<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, _) = setup(make).await;
+    let s = repos.sources.insert(local("b", "Séries")).await.unwrap();
+    assert_eq!(s.created_at_ms, START_MS);
+    assert_eq!(s.current_generation, 0);
+    assert_eq!(s.last_scan_at_ms, None);
+    let smb = NewSource {
+        kind: SourceKind::Smb,
+        credential_ref: Some("smb:nas".into()),
+        ..local("a", "Films")
+    };
+    repos.sources.insert(smb).await.unwrap();
+
+    let names: Vec<_> = repos
+        .sources
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(names, ["Films", "Séries"]);
+
+    let updated = repos
+        .sources
+        .update(
+            "a",
+            SourceUpdate {
+                name: "Cinéma".into(),
+                location: "smb://nas/cinema".into(),
+                credential_ref: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.kind, SourceKind::Smb);
+    assert_eq!(repos.sources.get("a").await.unwrap(), Some(updated));
+
+    repos.sources.delete("b").await.unwrap();
+    assert_eq!(repos.sources.get("b").await.unwrap(), None);
+    assert_eq!(repos.sources.list().await.unwrap().len(), 1);
+}
+
+pub async fn source_insert_conflicts_and_unknown_extension<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, _) = setup(make).await;
+    repos.sources.insert(local("a", "Films")).await.unwrap();
+    assert_code(repos.sources.insert(local("a", "Autre")).await, CONFLICT);
+    let orphan = NewSource {
+        kind: SourceKind::Extension {
+            extension_id: "absent".into(),
+        },
+        ..local("x", "Catalogue")
+    };
+    assert_code(repos.sources.insert(orphan).await, NOT_FOUND);
+    assert_eq!(repos.sources.list().await.unwrap().len(), 1);
+}
+
+pub async fn source_generation_and_scan_stamp<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, clock) = setup(make).await;
+    repos.sources.insert(local("a", "Films")).await.unwrap();
+    assert_eq!(repos.sources.begin_generation("a").await.unwrap(), 1);
+    assert_eq!(repos.sources.begin_generation("a").await.unwrap(), 2);
+    clock.advance(500);
+    repos.sources.mark_scanned("a").await.unwrap();
+    let s = repos.sources.get("a").await.unwrap().unwrap();
+    assert_eq!(s.current_generation, 2);
+    assert_eq!(s.last_scan_at_ms, Some(START_MS + 500));
+}
+
+pub async fn source_operations_on_unknown_id_are_not_found<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, _) = setup(make).await;
+    let update = SourceUpdate {
+        name: "x".into(),
+        location: "/x".into(),
+        credential_ref: None,
+    };
+    assert_code(repos.sources.update("nope", update).await, NOT_FOUND);
+    assert_code(repos.sources.delete("nope").await, NOT_FOUND);
+    assert_code(repos.sources.begin_generation("nope").await, NOT_FOUND);
+    assert_code(repos.sources.mark_scanned("nope").await, NOT_FOUND);
+}
+
+pub async fn upsert_keeps_id_and_link_and_clears_missing<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, _) = setup(make).await;
+    repos.sources.insert(local("s", "Films")).await.unwrap();
+    repos
+        .media
+        .upsert_files("s", 1, &[file("f1", "a.mkv", 100)])
+        .await
+        .unwrap();
+    repos.media.insert_item(movie("m1")).await.unwrap();
+    repos.media.link_file("f1", "m1").await.unwrap();
+    repos.media.mark_missing("s", 2).await.unwrap();
+
+    // Seen again by generation 2 under a fresh id: the row keeps its identity.
+    repos
+        .media
+        .upsert_files("s", 2, &[file("other", "a.mkv", 200)])
+        .await
+        .unwrap();
+    let files = repos.media.list_files("s").await.unwrap();
+    assert_eq!(files.len(), 1);
+    let f = &files[0];
+    assert_eq!(f.id, "f1");
+    assert_eq!(f.media_item_id.as_deref(), Some("m1"));
+    assert_eq!((f.size, f.generation, f.missing_since_ms), (200, 2, None));
+}
+
+pub async fn upsert_is_atomic_and_needs_a_source<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, _) = setup(make).await;
+    assert_code(
+        repos
+            .media
+            .upsert_files("nope", 1, &[file("f", "a.mkv", 1)])
+            .await,
+        NOT_FOUND,
+    );
+
+    repos.sources.insert(local("s", "Films")).await.unwrap();
+    repos
+        .media
+        .upsert_files("s", 1, &[file("f1", "a.mkv", 1)])
+        .await
+        .unwrap();
+    // "f1" is taken by another path: the whole batch is refused.
+    let batch = [file("f2", "b.mkv", 1), file("f1", "c.mkv", 1)];
+    assert_code(repos.media.upsert_files("s", 2, &batch).await, CONFLICT);
+    let paths: Vec<_> = repos
+        .media
+        .list_files("s")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|f| f.rel_path)
+        .collect();
+    assert_eq!(paths, ["a.mkv"]);
+}
+
+pub async fn mark_missing_only_stamps_unseen_present_files<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, clock) = setup(make).await;
+    repos.sources.insert(local("s", "Films")).await.unwrap();
+    repos.sources.insert(local("t", "Autre")).await.unwrap();
+    let batch = [file("f1", "a.mkv", 1), file("f2", "b.mkv", 1)];
+    repos.media.upsert_files("s", 1, &batch).await.unwrap();
+    repos
+        .media
+        .upsert_files("t", 1, &[file("g1", "a.mkv", 1)])
+        .await
+        .unwrap();
+    repos
+        .media
+        .upsert_files("s", 2, &[file("f1", "a.mkv", 1)])
+        .await
+        .unwrap();
+
+    clock.advance(10);
+    assert_eq!(repos.media.mark_missing("s", 2).await.unwrap(), 1);
+    // Already missing: the first date is kept.
+    clock.advance(10);
+    assert_eq!(repos.media.mark_missing("s", 2).await.unwrap(), 0);
+
+    let missing: Vec<_> = repos
+        .media
+        .list_files("s")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|f| (f.id, f.missing_since_ms))
+        .collect();
+    assert_eq!(
+        missing,
+        [("f1".into(), None), ("f2".into(), Some(START_MS + 10))]
+    );
+    assert_eq!(
+        repos.media.list_files("t").await.unwrap()[0].missing_since_ms,
+        None
+    );
+}
+
+pub async fn purge_removes_old_missing_files_but_keeps_works_and_progress<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, clock) = setup(make).await;
+    repos.sources.insert(local("s", "Films")).await.unwrap();
+    let batch = [file("old", "a.mkv", 1), file("new", "b.mkv", 1)];
+    repos.media.upsert_files("s", 1, &batch).await.unwrap();
+    repos.media.insert_item(movie("m1")).await.unwrap();
+    repos.media.link_file("old", "m1").await.unwrap();
+    repos.progress.save("m1", 42).await.unwrap();
+
+    repos
+        .media
+        .upsert_files("s", 2, &[file("new", "b.mkv", 1)])
+        .await
+        .unwrap();
+    repos.media.mark_missing("s", 2).await.unwrap();
+    clock.advance(100);
+    repos.media.upsert_files("s", 3, &[]).await.unwrap();
+    repos.media.mark_missing("s", 3).await.unwrap();
+
+    assert_eq!(repos.media.purge_missing(START_MS).await.unwrap(), 1);
+    let ids: Vec<_> = repos
+        .media
+        .list_files("s")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|f| f.id)
+        .collect();
+    assert_eq!(ids, ["new"]);
+    assert!(repos.media.get_item("m1").await.unwrap().is_some());
+    assert_eq!(
+        repos.progress.get("m1").await.unwrap().unwrap().position_ms,
+        42
+    );
+}
+
+pub async fn deleting_a_source_removes_its_files<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, _) = setup(make).await;
+    repos.sources.insert(local("s", "Films")).await.unwrap();
+    repos.sources.insert(local("t", "Autre")).await.unwrap();
+    repos
+        .media
+        .upsert_files("s", 1, &[file("f1", "a.mkv", 1)])
+        .await
+        .unwrap();
+    repos
+        .media
+        .upsert_files("t", 1, &[file("g1", "a.mkv", 1)])
+        .await
+        .unwrap();
+    repos.sources.delete("s").await.unwrap();
+    assert!(repos.media.list_files("s").await.unwrap().is_empty());
+    assert_eq!(repos.media.list_files("t").await.unwrap().len(), 1);
+}
+
+pub async fn items_insert_get_and_link<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, _) = setup(make).await;
+    let item = repos.media.insert_item(movie("m1")).await.unwrap();
+    assert_eq!((item.added_at_ms, item.updated_at_ms), (START_MS, START_MS));
+    assert!(!item.favorite && !item.watched && !item.match_locked);
+    assert_eq!(item.match_confidence, None);
+    assert_eq!(repos.media.get_item("m1").await.unwrap(), Some(item));
+    assert_eq!(repos.media.get_item("nope").await.unwrap(), None);
+    assert_code(repos.media.insert_item(movie("m1")).await, CONFLICT);
+
+    repos.sources.insert(local("s", "Films")).await.unwrap();
+    repos
+        .media
+        .upsert_files("s", 1, &[file("f1", "a.mkv", 1)])
+        .await
+        .unwrap();
+    assert_code(repos.media.link_file("f1", "nope").await, NOT_FOUND);
+    assert_code(repos.media.link_file("nope", "m1").await, NOT_FOUND);
+    // Both unknown: the file is reported, by every implementation.
+    let err = repos.media.link_file("nope", "nope").await.unwrap_err();
+    assert!(err.message.starts_with("Fichier"), "{err:?}");
+}
+
+pub async fn progress_save_get_clear<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, clock) = setup(make).await;
+    assert_code(repos.progress.save("nope", 1).await, NOT_FOUND);
+    repos.media.insert_item(movie("m1")).await.unwrap();
+    assert_eq!(repos.progress.get("m1").await.unwrap(), None);
+    repos.progress.save("m1", 10).await.unwrap();
+    clock.advance(5);
+    let saved = repos.progress.save("m1", 20).await.unwrap();
+    assert_eq!((saved.position_ms, saved.updated_at_ms), (20, START_MS + 5));
+    assert_eq!(repos.progress.get("m1").await.unwrap(), Some(saved));
+    repos.progress.clear("m1").await.unwrap();
+    repos.progress.clear("m1").await.unwrap();
+    assert_eq!(repos.progress.get("m1").await.unwrap(), None);
+}
+
+pub async fn devices_lifecycle<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, clock) = setup(make).await;
+    let phone = |id: &str, hash: u8| NewDevice {
+        id: id.into(),
+        name: format!("Téléphone {id}"),
+        token_hash: vec![hash; 32],
+    };
+    repos.devices.insert(phone("b", 2)).await.unwrap();
+    clock.advance(1);
+    repos.devices.insert(phone("a", 1)).await.unwrap();
+    let ids: Vec<_> = repos
+        .devices
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(ids, ["b", "a"]);
+
+    clock.advance(1);
+    repos.devices.touch("a").await.unwrap();
+    let found = repos
+        .devices
+        .find_by_token_hash(&[1; 32])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (found.id.as_str(), found.last_seen_ms),
+        ("a", Some(START_MS + 2))
+    );
+    assert_eq!(
+        repos.devices.find_by_token_hash(&[9; 32]).await.unwrap(),
+        None
+    );
+
+    repos.devices.delete("a").await.unwrap();
+    assert_eq!(
+        repos.devices.find_by_token_hash(&[1; 32]).await.unwrap(),
+        None
+    );
+    assert_code(repos.devices.delete("a").await, NOT_FOUND);
+    assert_code(repos.devices.touch("a").await, NOT_FOUND);
+}
+
+pub async fn devices_reject_duplicate_id_or_token<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, _) = setup(make).await;
+    let device = |id: &str, hash: u8| NewDevice {
+        id: id.into(),
+        name: "Téléphone".into(),
+        token_hash: vec![hash; 32],
+    };
+    repos.devices.insert(device("a", 1)).await.unwrap();
+    assert_code(repos.devices.insert(device("a", 2)).await, CONFLICT);
+    assert_code(repos.devices.insert(device("b", 1)).await, CONFLICT);
+    assert_eq!(repos.devices.list().await.unwrap().len(), 1);
+}
+
+pub async fn extensions_lifecycle_and_cascade<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, clock) = setup(make).await;
+    repos
+        .extensions
+        .save(extension("films", "1.0.0"))
+        .await
+        .unwrap();
+    clock.advance(7);
+    let updated = repos
+        .extensions
+        .save(extension("films", "1.1.0"))
+        .await
+        .unwrap();
+    assert_eq!(updated.version, "1.1.0");
+    assert_eq!(
+        (updated.installed_at_ms, updated.updated_at_ms),
+        (START_MS, START_MS + 7)
+    );
+    assert_eq!(
+        updated.granted_permissions,
+        json!({ "fetch": ["archive.org"] })
+    );
+
+    repos
+        .extensions
+        .set_status("films", ExtensionStatus::Crashed)
+        .await
+        .unwrap();
+    let got = repos.extensions.get("films").await.unwrap().unwrap();
+    assert_eq!(got.status, ExtensionStatus::Crashed);
+    assert_code(
+        repos
+            .extensions
+            .set_status("nope", ExtensionStatus::Running)
+            .await,
+        NOT_FOUND,
+    );
+
+    let catalogue = NewSource {
+        kind: SourceKind::Extension {
+            extension_id: "films".into(),
+        },
+        ..local("cat", "Catalogue")
+    };
+    let source = repos.sources.insert(catalogue).await.unwrap();
+    assert_eq!(
+        source.kind,
+        SourceKind::Extension {
+            extension_id: "films".into()
+        }
+    );
+    repos
+        .media
+        .upsert_files("cat", 1, &[file("f1", "film.mp4", 1)])
+        .await
+        .unwrap();
+
+    repos.extensions.delete("films").await.unwrap();
+    assert!(repos.extensions.list().await.unwrap().is_empty());
+    assert_eq!(repos.sources.get("cat").await.unwrap(), None);
+    assert!(repos.media.list_files("cat").await.unwrap().is_empty());
+    assert_code(repos.extensions.delete("films").await, NOT_FOUND);
+}
