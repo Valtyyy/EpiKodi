@@ -834,6 +834,7 @@ erDiagram
         text name
         text location
         text credential_ref "référence, jamais le secret"
+        text extension_id FK "si kind = extension"
         int current_generation
     }
     MEDIA_FILE {
@@ -892,7 +893,7 @@ erDiagram
     }
 ```
 
-Autres tables : `artwork`, `person`/`credit` (casting), `genre`, `season`, `artist`, `album`, `match_candidate`, `enrichment_job`, `paired_device` (empreinte de jeton, `last_seen`), `setting`, `media_fts` (FTS5). Le dictionnaire complet des champs ira dans `docs/technique/modele-de-donnees.md`.
+Autres tables : `artwork`, `person`/`credit` (casting), `genre`, `season`, `artist`, `album`, `match_candidate`, `enrichment_job`, `paired_device` (empreinte de jeton, `last_seen`), `setting`, `media_fts` (FTS5). Dictionnaire complet des champs, conventions et règles des migrations : [docs/technique/modele-de-donnees.md](docs/technique/modele-de-donnees.md).
 
 ## 11. Choix de stack
 
