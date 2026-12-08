@@ -1965,10 +1965,6 @@ dependencies = [
  "dbus-secret-service",
  "keyring",
  "om-core",
- "serde",
- "serde_json",
- "sqlx",
- "tempfile",
  "tokio",
 ]
 
@@ -2717,6 +2713,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "om-repo"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "om-core",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2728,6 +2736,7 @@ version = "0.1.0"
 dependencies = [
  "infra",
  "om-core",
+ "om-repo",
  "player-mpv",
  "remote-api",
  "serde",

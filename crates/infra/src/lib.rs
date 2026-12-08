@@ -1,12 +1,9 @@
-//! Port implementations (SQLite, filesystem, SMB, keyring).
+//! Port implementations (filesystem, SMB, keyring, system clock). SQLite lives in `om-repo`.
 
 mod clock;
-pub mod db;
 mod environment;
 mod secret_store;
-mod settings_repository;
 
 pub use clock::SystemClock;
 pub use environment::ProcessEnvironment;
 pub use secret_store::KeyringSecretStore;
-pub use settings_repository::SqliteSettingsRepository;

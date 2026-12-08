@@ -1,0 +1,16 @@
+[package]
+name = "om-repo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+om-core = { path = "../core" }
+serde_json.workspace = true
+async-trait.workspace = true
+sqlx.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }
+tempfile.workspace = true

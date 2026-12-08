@@ -3,11 +3,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use infra::{KeyringSecretStore, ProcessEnvironment, SqliteSettingsRepository, SystemClock};
-use om_core::testing::MemorySettingsRepository;
+use infra::{KeyringSecretStore, ProcessEnvironment, SystemClock};
+use om_core::testing::MemoryRepositories;
 use om_core::{
-    AppError, Environment, EventBus, InputService, PingService, SecretStore, SettingWarning,
-    SettingsRepository, SettingsService, UiBridge,
+    AppError, Clock, Environment, EventBus, InputService, PingService, Repositories, SecretStore,
+    SettingWarning, SettingsService, UiBridge,
 };
 use tauri::Manager;
 
@@ -32,32 +32,32 @@ pub async fn build_for_app<R: tauri::Runtime>(
 
 /// Builds the service graph with the real port implementations.
 ///
-/// Always succeeds (§9: the app must start): if the settings database cannot
-/// be opened, settings live in a throw-away in-memory database and the user is
-/// warned that changes will not be kept.
+/// Always succeeds (§9: the app must start): if the database cannot be
+/// opened, every repository lives in a throw-away in-memory database and the
+/// user is warned that changes will not be kept.
 pub async fn build(data_dir: &Path, ui: Arc<dyn UiBridge>) -> Services {
-    let clock = Arc::new(SystemClock);
-    let (repo, warnings) = match open_database(data_dir, clock.clone()).await {
-        Ok(repo) => (repo, Vec::new()),
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let (repos, warnings) = match open_database(data_dir, clock.clone()).await {
+        Ok(repos) => (repos, Vec::new()),
         Err(e) => {
             let warning = SettingWarning {
                 key: "storage".into(),
                 message: format!(
-                    "Base de réglages inaccessible : {}. Les modifications ne seront pas conservées.",
+                    "Base de données inaccessible : {}. Les modifications ne seront pas conservées.",
                     e.message
                 ),
             };
-            let repo: Arc<dyn SettingsRepository> = match infra::db::open_in_memory().await {
-                Ok(pool) => Arc::new(SqliteSettingsRepository::new(pool, clock)),
+            let repos = match om_repo::open_in_memory(clock.clone()).await {
+                Ok(repos) => repos,
                 // Cannot happen short of a broken sqlite build; the plain
-                // in-memory fake keeps the app alive anyway.
-                Err(_) => Arc::new(MemorySettingsRepository::default()),
+                // in-memory fakes keep the app alive anyway.
+                Err(_) => MemoryRepositories::new(clock).repositories(),
             };
-            (repo, vec![warning])
+            (repos, vec![warning])
         }
     };
     assemble(
-        repo,
+        repos,
         Arc::new(ProcessEnvironment),
         Arc::new(KeyringSecretStore::new()),
         ui,
@@ -66,19 +66,17 @@ pub async fn build(data_dir: &Path, ui: Arc<dyn UiBridge>) -> Services {
     .await
 }
 
-async fn open_database(
-    data_dir: &Path,
-    clock: Arc<SystemClock>,
-) -> Result<Arc<dyn SettingsRepository>, AppError> {
+async fn open_database(data_dir: &Path, clock: Arc<dyn Clock>) -> Result<Repositories, AppError> {
     std::fs::create_dir_all(data_dir)
         .map_err(|e| AppError::new("storage", format!("dossier de données inaccessible ({e})")))?;
-    let pool = infra::db::open(&data_dir.join("open-mosaik.db")).await?;
-    Ok(Arc::new(SqliteSettingsRepository::new(pool, clock)))
+    om_repo::open(&data_dir.join("open-mosaik.db"), clock).await
 }
 
 /// Wires services from already-built ports; tests call it with fakes.
+/// The library repositories are opened here at startup and handed to their
+/// services as those services are added (EPIC 05 onwards).
 async fn assemble(
-    repo: Arc<dyn SettingsRepository>,
+    repos: Repositories,
     env: Arc<dyn Environment>,
     secrets: Arc<dyn SecretStore>,
     ui: Arc<dyn UiBridge>,
@@ -88,7 +86,7 @@ async fn assemble(
     Services {
         input: InputService::new(ui),
         ping: PingService::new(Arc::new(SystemClock), events.clone()),
-        settings: SettingsService::load_with_warnings(repo, env, secrets, warnings).await,
+        settings: SettingsService::load_with_warnings(repos.settings, env, secrets, warnings).await,
         events,
     }
 }
@@ -113,14 +111,14 @@ pub fn register<R: tauri::Runtime>(app: &impl Manager<R>, services: Services) {
 mod tests {
     use super::*;
     use om_core::testing::{
-        MemoryEnvironment, MemorySecretStore, MemorySettingsRepository, RecordingUiBridge,
+        ManualClock, MemoryEnvironment, MemoryRepositories, MemorySecretStore, RecordingUiBridge,
     };
 
     #[tokio::test]
     async fn every_service_is_managed_after_register() {
         let app = tauri::test::mock_app();
         let services = assemble(
-            Arc::new(MemorySettingsRepository::default()),
+            MemoryRepositories::new(Arc::new(ManualClock::new(0))).repositories(),
             Arc::new(MemoryEnvironment::default()),
             Arc::new(MemorySecretStore::default()),
             Arc::new(RecordingUiBridge::default()),
