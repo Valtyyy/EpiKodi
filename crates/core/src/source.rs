@@ -87,6 +87,15 @@ pub enum SourceError {
     NotFound(EntryRef),
     #[error("chemin invalide : {0:?}")]
     InvalidEntry(String),
+    /// A file whose name the source cannot represent as an `EntryRef` (not
+    /// UTF-8, contains `\`). It was never in the library: the listing stays
+    /// complete.
+    #[error("nom de fichier non pris en charge : {0}")]
+    Unsupported(String),
+    /// This path, and anything under it, could not be listed (unreadable
+    /// folder, permission). Only that subtree is unknown.
+    #[error("contenu illisible : {0}")]
+    Unlisted(EntryRef),
     /// Any other failure on one entry (permission, read error).
     #[error("erreur de lecture : {0}")]
     Io(String),
@@ -96,8 +105,11 @@ pub enum SourceError {
 pub trait SourceProvider: Send + Sync {
     async fn health(&self) -> SourceHealth;
 
-    /// Lists every file of the source. An `Err` item means the listing is
-    /// incomplete: the scan must then detect no deletion.
+    /// Lists every file of the source, in no guaranteed order. Error items
+    /// tell the scan where it may detect deletions (C6):
+    /// - `Unsupported`: skip it, the listing stays complete;
+    /// - `Unlisted(path)`: detect no deletion under `path`;
+    /// - any other error: the listing is incomplete, detect no deletion at all.
     fn enumerate(&self) -> BoxStream<'_, Result<SourceEntry, SourceError>>;
 
     async fn locate(&self, entry: &EntryRef) -> Result<PlaybackLocator, SourceError>;

@@ -59,3 +59,15 @@ async fn reads_at_offset_and_locates_through_the_gateway() {
         Err(SourceError::NotFound(missing))
     );
 }
+
+#[tokio::test]
+async fn outage_after_creating_the_stream_is_seen_at_first_poll() {
+    let p = provider();
+    let stream = p.enumerate();
+    p.set_unreachable(true);
+    let items: Vec<_> = stream.collect().await;
+    assert!(matches!(
+        items.as_slice(),
+        [Err(SourceError::Unreachable(_))]
+    ));
+}

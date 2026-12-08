@@ -168,3 +168,46 @@ async fn walk_waits_for_a_free_permit() {
     drop(held);
     assert_eq!(list(&p).await.len(), 3);
 }
+
+#[tokio::test]
+async fn odd_names_are_reported_without_hiding_the_rest() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = library();
+    let latin1 = std::ffi::OsStr::from_bytes(b"caf\xe9.mkv");
+    fs::write(dir.path().join("Films").join(latin1), b"x").unwrap();
+    fs::write(dir.path().join("Films/a\\b.mkv"), b"x").unwrap();
+    let locked = dir.path().join("Musique/vide");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // root ignores permissions: the folder stays readable.
+    let locked_works = fs::read_dir(&locked).is_err();
+
+    let items = list(&provider(dir.path())).await;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let ok: Vec<_> = items
+        .iter()
+        .filter_map(|i| i.as_ref().ok().map(|e| e.entry.to_string()))
+        .collect();
+    assert_eq!(
+        ok,
+        [
+            "Films/Alien (1979)/alien.mkv",
+            "Films/b.mkv",
+            "Musique/c.flac"
+        ]
+    );
+    let unsupported = items
+        .iter()
+        .filter(|i| matches!(i, Err(SourceError::Unsupported(_))))
+        .count();
+    assert_eq!(unsupported, 2, "{items:?}");
+    if locked_works {
+        assert!(
+            items.contains(&Err(SourceError::Unlisted(entry("Musique/vide")))),
+            "{items:?}"
+        );
+    }
+    assert_eq!(items.len(), 5 + usize::from(locked_works));
+}

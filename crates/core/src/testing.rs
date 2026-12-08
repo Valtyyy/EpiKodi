@@ -231,20 +231,10 @@ impl MemorySourceProvider {
         }
         Ok(())
     }
-}
 
-#[async_trait]
-impl SourceProvider for MemorySourceProvider {
-    async fn health(&self) -> SourceHealth {
-        match self.check_reachable() {
-            Ok(()) => SourceHealth::Online,
-            Err(_) => SourceHealth::Unreachable,
-        }
-    }
-
-    fn enumerate(&self) -> BoxStream<'_, Result<SourceEntry, SourceError>> {
+    fn listing(&self) -> Vec<Result<SourceEntry, SourceError>> {
         if let Err(e) = self.check_reachable() {
-            return stream::iter([Err(e)]).boxed();
+            return vec![Err(e)];
         }
         let mut items: Vec<_> = self
             .files
@@ -265,7 +255,25 @@ impl SourceProvider for MemorySourceProvider {
                 "coupure en plein parcours (simulée)".into(),
             )));
         }
-        stream::iter(items).boxed()
+        items
+    }
+}
+
+#[async_trait]
+impl SourceProvider for MemorySourceProvider {
+    async fn health(&self) -> SourceHealth {
+        match self.check_reachable() {
+            Ok(()) => SourceHealth::Online,
+            Err(_) => SourceHealth::Unreachable,
+        }
+    }
+
+    // Lazy like a real provider: the state is read at the first poll, so a
+    // test can inject an outage after creating the stream.
+    fn enumerate(&self) -> BoxStream<'_, Result<SourceEntry, SourceError>> {
+        stream::once(async move { stream::iter(self.listing()) })
+            .flatten()
+            .boxed()
     }
 
     async fn locate(&self, entry: &EntryRef) -> Result<PlaybackLocator, SourceError> {
