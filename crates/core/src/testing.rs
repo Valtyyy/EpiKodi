@@ -5,10 +5,13 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use async_trait::async_trait;
+use futures_util::StreamExt;
+use futures_util::stream::{self, BoxStream};
 
 use crate::{
-    AppError, Clock, Environment, SecretError, SecretKey, SecretStore, SecretValue,
-    SettingsRepository, UiBridge, UiEvent,
+    AppError, Clock, EntryRef, Environment, PlaybackLocator, SecretError, SecretKey, SecretStore,
+    SecretValue, SettingsRepository, SourceEntry, SourceError, SourceHealth, SourceProvider,
+    UiBridge, UiEvent,
 };
 
 /// Clock that only moves when told to.
@@ -186,5 +189,109 @@ impl RecordingUiBridge {
 impl UiBridge for RecordingUiBridge {
     fn send(&self, event: UiEvent) {
         self.0.lock().unwrap().push(event);
+    }
+}
+
+/// In-memory `SourceProvider` behaving like a remote share, with programmable
+/// failures to test that an outage never reads as deleted files (C6).
+#[derive(Default)]
+pub struct MemorySourceProvider {
+    files: Mutex<BTreeMap<EntryRef, (Vec<u8>, u64)>>,
+    unreachable: AtomicBool,
+    fail_after: Mutex<Option<usize>>,
+}
+
+impl MemorySourceProvider {
+    pub fn put(&self, rel_path: &str, contents: &[u8], modified_ms: u64) {
+        let entry = EntryRef::new(rel_path).expect("valid test path");
+        self.files
+            .lock()
+            .unwrap()
+            .insert(entry, (contents.to_vec(), modified_ms));
+    }
+
+    pub fn remove(&self, rel_path: &str) {
+        let entry = EntryRef::new(rel_path).expect("valid test path");
+        self.files.lock().unwrap().remove(&entry);
+    }
+
+    pub fn set_unreachable(&self, unreachable: bool) {
+        self.unreachable.store(unreachable, Ordering::SeqCst);
+    }
+
+    /// Next enumerations yield `n` entries then fail, like a share dropping
+    /// mid-scan. `None` restores complete listings.
+    pub fn fail_enumeration_after(&self, n: Option<usize>) {
+        *self.fail_after.lock().unwrap() = n;
+    }
+
+    fn check_reachable(&self) -> Result<(), SourceError> {
+        if self.unreachable.load(Ordering::SeqCst) {
+            return Err(SourceError::Unreachable("injoignable (simulé)".into()));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl SourceProvider for MemorySourceProvider {
+    async fn health(&self) -> SourceHealth {
+        match self.check_reachable() {
+            Ok(()) => SourceHealth::Online,
+            Err(_) => SourceHealth::Unreachable,
+        }
+    }
+
+    fn enumerate(&self) -> BoxStream<'_, Result<SourceEntry, SourceError>> {
+        if let Err(e) = self.check_reachable() {
+            return stream::iter([Err(e)]).boxed();
+        }
+        let mut items: Vec<_> = self
+            .files
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(entry, (contents, modified_ms))| {
+                Ok(SourceEntry {
+                    entry: entry.clone(),
+                    size: contents.len() as u64,
+                    modified_ms: *modified_ms,
+                })
+            })
+            .collect();
+        if let Some(n) = *self.fail_after.lock().unwrap() {
+            items.truncate(n);
+            items.push(Err(SourceError::Unreachable(
+                "coupure en plein parcours (simulée)".into(),
+            )));
+        }
+        stream::iter(items).boxed()
+    }
+
+    async fn locate(&self, entry: &EntryRef) -> Result<PlaybackLocator, SourceError> {
+        self.check_reachable()?;
+        if !self.files.lock().unwrap().contains_key(entry) {
+            return Err(SourceError::NotFound(entry.clone()));
+        }
+        Ok(PlaybackLocator::Gateway(entry.clone()))
+    }
+
+    async fn read_at(
+        &self,
+        entry: &EntryRef,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, SourceError> {
+        self.check_reachable()?;
+        let files = self.files.lock().unwrap();
+        let (contents, _) = files
+            .get(entry)
+            .ok_or_else(|| SourceError::NotFound(entry.clone()))?;
+        let start = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(contents.len());
+        let n = buf.len().min(contents.len() - start);
+        buf[..n].copy_from_slice(&contents[start..start + n]);
+        Ok(n)
     }
 }

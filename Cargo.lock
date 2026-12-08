@@ -1963,12 +1963,15 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "dbus-secret-service",
+ "futures-util",
  "keyring",
  "om-core",
  "serde",
  "serde_json",
  "sqlx",
+ "tempfile",
  "tokio",
+ "walkdir",
 ]
 
 [[package]]
@@ -2708,6 +2711,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "ext-protocol",
+ "futures-util",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
