@@ -28,5 +28,6 @@ player-mpv = { path = "../crates/player-mpv" }
 remote-api = { path = "../crates/remote-api" }
 
 [dev-dependencies]
+om-core = { path = "../crates/core", features = ["testing"] }
 tauri = { version = "2", features = ["test"] }
 tokio = { workspace = true, features = ["rt", "macros"] }

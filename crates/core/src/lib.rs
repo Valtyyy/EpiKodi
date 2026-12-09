@@ -8,6 +8,8 @@ pub mod ping;
 pub mod repository;
 pub mod secrets;
 pub mod settings;
+// Fakes are test doubles only: the feature keeps them out of production builds.
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod ui;
 

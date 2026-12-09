@@ -12,5 +12,6 @@ async-trait.workspace = true
 sqlx.workspace = true
 
 [dev-dependencies]
+om-core = { path = "../core", features = ["testing"] }
 tokio = { workspace = true, features = ["rt", "macros"] }
 tempfile.workspace = true

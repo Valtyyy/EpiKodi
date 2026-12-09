@@ -19,7 +19,8 @@ pub fn run() {
             let services = tauri::async_runtime::block_on(bootstrap::build_for_app(
                 &data_dir,
                 app.handle().clone(),
-            ));
+            ))
+            .map_err(|e| e.message)?;
             bootstrap::register(app, services);
 
             let mut view = app.state::<SettingsService>().view();

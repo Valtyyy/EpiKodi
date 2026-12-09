@@ -15,7 +15,11 @@ thiserror.workspace = true
 ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
+# Enables `testing` for this crate's integration tests in `tests/`.
+om-core = { path = ".", features = ["testing"] }
 tokio = { workspace = true, features = ["rt", "macros", "time"] }
 
 [features]
 ts = ["dep:ts-rs"]
+# In-memory fakes of the ports. Enable only from `[dev-dependencies]`.
+testing = []

@@ -4,7 +4,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use infra::{KeyringSecretStore, ProcessEnvironment, SystemClock};
-use om_core::testing::MemoryRepositories;
 use om_core::{
     AppError, Clock, Environment, EventBus, InputService, PingService, Repositories, SecretStore,
     SettingWarning, SettingsService, UiBridge,
@@ -26,16 +25,17 @@ pub struct Services {
 pub async fn build_for_app<R: tauri::Runtime>(
     data_dir: &Path,
     app: tauri::AppHandle<R>,
-) -> Services {
+) -> Result<Services, AppError> {
     build(data_dir, Arc::new(TauriUiBridge::new(app))).await
 }
 
 /// Builds the service graph with the real port implementations.
 ///
-/// Always succeeds (§9: the app must start): if the database cannot be
-/// opened, every repository lives in a throw-away in-memory database and the
-/// user is warned that changes will not be kept.
-pub async fn build(data_dir: &Path, ui: Arc<dyn UiBridge>) -> Services {
+/// §9: the app must start. If the database file cannot be opened, every
+/// repository lives in a throw-away in-memory database and the user is warned
+/// that changes will not be kept. Only a broken SQLite build, where even that
+/// fails, stops the startup.
+pub async fn build(data_dir: &Path, ui: Arc<dyn UiBridge>) -> Result<Services, AppError> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let (repos, warnings) = match open_database(data_dir, clock.clone()).await {
         Ok(repos) => (repos, Vec::new()),
@@ -47,23 +47,17 @@ pub async fn build(data_dir: &Path, ui: Arc<dyn UiBridge>) -> Services {
                     e.message
                 ),
             };
-            let repos = match om_repo::open_in_memory(clock.clone()).await {
-                Ok(repos) => repos,
-                // Cannot happen short of a broken sqlite build; the plain
-                // in-memory fakes keep the app alive anyway.
-                Err(_) => MemoryRepositories::new(clock).repositories(),
-            };
-            (repos, vec![warning])
+            (om_repo::open_in_memory(clock).await?, vec![warning])
         }
     };
-    assemble(
+    Ok(assemble(
         repos,
         Arc::new(ProcessEnvironment),
         Arc::new(KeyringSecretStore::new()),
         ui,
         warnings,
     )
-    .await
+    .await)
 }
 
 async fn open_database(data_dir: &Path, clock: Arc<dyn Clock>) -> Result<Repositories, AppError> {
@@ -148,7 +142,9 @@ mod fallback_tests {
         // A regular file where the data directory should be: creation fails.
         let blocker = std::env::temp_dir().join(format!("om-blocker-{}", std::process::id()));
         std::fs::write(&blocker, b"x").unwrap();
-        let services = build(&blocker.join("sub"), Arc::new(RecordingUiBridge::default())).await;
+        let services = build(&blocker.join("sub"), Arc::new(RecordingUiBridge::default()))
+            .await
+            .unwrap();
         let snapshot = services.settings.snapshot().await;
         std::fs::remove_file(&blocker).unwrap();
         let w = snapshot
