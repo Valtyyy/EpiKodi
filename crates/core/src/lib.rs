@@ -8,6 +8,7 @@ pub mod ping;
 pub mod repository;
 pub mod secrets;
 pub mod settings;
+pub mod source;
 // Fakes are test doubles only: the feature keeps them out of production builds.
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -31,5 +32,8 @@ pub use settings::{
     ApplyMoment, Environment, SettingChange, SettingDescriptor, SettingEntry, SettingKind,
     SettingSource, SettingValue, SettingWarning, Settings, SettingsMeta, SettingsPatch,
     SettingsRepository, SettingsService, SettingsSnapshot, SettingsView, env_var_name,
+};
+pub use source::{
+    EntryRef, PlaybackLocator, SourceEntry, SourceError, SourceHealth, SourceProvider,
 };
 pub use ui::{UiBridge, UiEvent};

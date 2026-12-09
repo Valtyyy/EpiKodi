@@ -8,9 +8,12 @@ publish = false
 [dependencies]
 om-core = { path = "../core" }
 async-trait.workspace = true
+futures-util.workspace = true
+walkdir.workspace = true
 keyring.workspace = true
 dbus-secret-service.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
+tempfile.workspace = true
