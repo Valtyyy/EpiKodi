@@ -10,11 +10,13 @@ om-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
 async-trait.workspace = true
+futures-util.workspace = true
+walkdir.workspace = true
 sqlx.workspace = true
 keyring.workspace = true
 dbus-secret-service.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
 tempfile.workspace = true

@@ -7,6 +7,7 @@ pub mod input;
 pub mod ping;
 pub mod secrets;
 pub mod settings;
+pub mod source;
 pub mod testing;
 pub mod ui;
 
@@ -22,5 +23,8 @@ pub use settings::{
     ApplyMoment, Environment, SettingChange, SettingDescriptor, SettingEntry, SettingKind,
     SettingSource, SettingValue, SettingWarning, Settings, SettingsMeta, SettingsPatch,
     SettingsRepository, SettingsService, SettingsSnapshot, SettingsView, env_var_name,
+};
+pub use source::{
+    EntryRef, PlaybackLocator, SourceEntry, SourceError, SourceHealth, SourceProvider,
 };
 pub use ui::{UiBridge, UiEvent};
