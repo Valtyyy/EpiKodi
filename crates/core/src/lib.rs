@@ -5,9 +5,12 @@ pub mod error;
 pub mod events;
 pub mod input;
 pub mod ping;
+pub mod repository;
 pub mod secrets;
 pub mod settings;
 pub mod source;
+// Fakes are test doubles only: the feature keeps them out of production builds.
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod ui;
 
@@ -16,6 +19,12 @@ pub use error::AppError;
 pub use events::{AppEvent, EventBus};
 pub use input::{InputAction, InputService};
 pub use ping::{PingReply, PingService};
+pub use repository::{
+    DeviceRepository, ExtensionRecord, ExtensionRepository, ExtensionStatus, MediaFile, MediaItem,
+    MediaKind, MediaRepository, NewDevice, NewExtension, NewMediaFile, NewMediaItem, NewSource,
+    PairedDevice, PlaybackProgress, ProgressRepository, Repositories, Source, SourceKind,
+    SourceRepository, SourceUpdate,
+};
 pub use secrets::{
     SecretError, SecretKey, SecretSource, SecretState, SecretStatus, SecretStore, SecretValue,
 };

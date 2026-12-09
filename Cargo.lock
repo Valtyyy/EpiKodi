@@ -1966,9 +1966,6 @@ dependencies = [
  "futures-util",
  "keyring",
  "om-core",
- "serde",
- "serde_json",
- "sqlx",
  "tempfile",
  "tokio",
  "walkdir",
@@ -2712,11 +2709,24 @@ dependencies = [
  "async-trait",
  "ext-protocol",
  "futures-util",
+ "om-core",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "ts-rs",
+]
+
+[[package]]
+name = "om-repo"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "om-core",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -2731,6 +2741,7 @@ version = "0.1.0"
 dependencies = [
  "infra",
  "om-core",
+ "om-repo",
  "player-mpv",
  "remote-api",
  "serde",

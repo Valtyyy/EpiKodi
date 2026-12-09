@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use om_core::{AppError, Clock, SettingsRepository};
 use sqlx::{Row, SqlitePool};
 
-use crate::db::db_error;
+use crate::db::{db_error, to_sql};
 
 pub struct SqliteSettingsRepository {
     pool: SqlitePool,
@@ -37,8 +37,7 @@ impl SettingsRepository for SqliteSettingsRepository {
     }
 
     async fn save_many(&self, entries: &[(String, String)]) -> Result<(), AppError> {
-        // SQLite integers are signed 64-bit; saturate rather than wrap.
-        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
+        let now = to_sql(self.clock.now_ms());
         let mut tx = self.pool.begin().await.map_err(db_error)?;
         for (key, raw_json) in entries {
             sqlx::query(

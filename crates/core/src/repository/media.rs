@@ -1,0 +1,91 @@
+use async_trait::async_trait;
+
+use crate::AppError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Movie,
+    Episode,
+    Track,
+}
+
+/// A recognized work. Progress and favorites hang on it, not on the file, so
+/// that they survive a file going missing then coming back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MediaItem {
+    pub id: String,
+    pub kind: MediaKind,
+    pub title: String,
+    pub sort_title: String,
+    pub duration_ms: Option<u64>,
+    pub match_locked: bool,
+    pub match_confidence: Option<f64>,
+    pub favorite: bool,
+    pub watched: bool,
+    pub added_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewMediaItem {
+    pub id: String,
+    pub kind: MediaKind,
+    pub title: String,
+    pub sort_title: String,
+    pub duration_ms: Option<u64>,
+}
+
+/// A file as last seen on its source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaFile {
+    pub id: String,
+    pub source_id: String,
+    pub media_item_id: Option<String>,
+    /// Same value as the provider's `EntryRef`.
+    pub rel_path: String,
+    pub size: u64,
+    pub mtime_ms: u64,
+    /// Generation of the last scan that saw the file.
+    pub generation: u64,
+    /// Set when a complete scan no longer saw the file; cleared when it is seen again.
+    pub missing_since_ms: Option<u64>,
+}
+
+/// A file seen by a scan. `id` is only used if the path is new to the source:
+/// an existing row keeps its id and its link to a work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewMediaFile {
+    pub id: String,
+    pub rel_path: String,
+    pub size: u64,
+    pub mtime_ms: u64,
+}
+
+#[async_trait]
+pub trait MediaRepository: Send + Sync {
+    /// Files of a source ordered by path, missing ones included.
+    async fn list_files(&self, source_id: &str) -> Result<Vec<MediaFile>, AppError>;
+
+    /// Records files seen by the scan of `generation`, all or none. A file seen
+    /// again loses its `missing_since`. `not_found` if the source does not exist.
+    async fn upsert_files(
+        &self,
+        source_id: &str,
+        generation: u64,
+        files: &[NewMediaFile],
+    ) -> Result<(), AppError>;
+
+    /// First step of a deletion: stamps `missing_since` on the present files of
+    /// the source that the scan of `generation` did not see. Call it only after
+    /// a complete listing (C6). Returns the number of files newly marked.
+    async fn mark_missing(&self, source_id: &str, generation: u64) -> Result<u64, AppError>;
+
+    /// Second step: deletes files missing since `cutoff_ms` or earlier.
+    /// Returns the number of files deleted.
+    async fn purge_missing(&self, cutoff_ms: u64) -> Result<u64, AppError>;
+
+    async fn insert_item(&self, item: NewMediaItem) -> Result<MediaItem, AppError>;
+    async fn get_item(&self, id: &str) -> Result<Option<MediaItem>, AppError>;
+    /// Attaches a file to a work. `not_found` if either does not exist.
+    async fn link_file(&self, file_id: &str, item_id: &str) -> Result<(), AppError>;
+}

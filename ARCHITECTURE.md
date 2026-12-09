@@ -78,7 +78,8 @@ La séparation en crates rend la règle de dépendance vérifiable par le compil
 ├── Cargo.toml             # workspace
 ├── crates/
 │   ├── core/              # domaine, services, ports. Aucune dépendance native.
-│   ├── infra/             # SQLite, SMB, TMDB, MusicBrainz, secrets, images
+│   ├── infra/             # SMB, TMDB, MusicBrainz, secrets, images, horloge
+│   ├── repo/              # om-repo : SQLite, migrations, repositories (ADR-0009)
 │   ├── player-mpv/        # PlayerEngine via libmpv
 │   ├── remote-api/        # routeur axum, passerelle de flux
 │   ├── ext-host/          # binaire : QuickJS + bac à sable
@@ -94,7 +95,7 @@ La séparation en crates rend la règle de dépendance vérifiable par le compil
 └── docs/                  # utilisateur, technique, ADR, guide d'extensions
 ```
 
-Sens des dépendances : `src-tauri → {infra, player-mpv, remote-api} → core`. `core` ne dépend d'aucune autre crate applicative, à part `ext-protocol` qui ne contient que des types.
+Sens des dépendances : `src-tauri → {infra, om-repo, player-mpv, remote-api} → core`. `core` ne dépend d'aucune autre crate applicative, à part `ext-protocol` qui ne contient que des types.
 
 ## 3. Injection de dépendances
 
@@ -241,7 +242,7 @@ Hexagones : ports. `SourceRegistry` découple la médiathèque des extensions : 
 
 | Port | Implémentation réelle | Faux pour les tests |
 |---|---|---|
-| `MediaRepository`, `SourceRepository`, `ProgressRepository`, `DeviceRepository`, `ExtensionRepository`, `SettingsRepository` | SQLite via `sqlx` | SQLite `:memory:` |
+| `MediaRepository`, `SourceRepository`, `ProgressRepository`, `DeviceRepository`, `ExtensionRepository`, `SettingsRepository` | SQLite via `sqlx` (`om-repo`) | `MemoryRepositories` (état partagé) ; la même suite de contrat tourne aussi sur SQLite `:memory:` ([ADR-0009](docs/adr/0009-persistance-dans-om-repo.md)) |
 | `SourceProvider` | Dossier local, SMB, extension | Arborescence en mémoire avec pannes programmables |
 | `MetadataProvider` | TMDB, MusicBrainz + Cover Art Archive | Réponses enregistrées |
 | `ArtworkStore` | Fichiers dans le répertoire de données | En mémoire |
@@ -987,6 +988,7 @@ Le suivi 1 tombe maintenant : le test vidéo et le test SMB sont à lancer immé
 | 006 | HTTP sans TLS sur le LAN, avec limite documentée |
 | 007 | Widgets déclaratifs |
 | [008](docs/adr/0008-configuration-a-chaud-et-invariants.md) | Configuration à chaud, secrets en écriture seule, invariants non configurables |
+| [009](docs/adr/0009-persistance-dans-om-repo.md) | Persistance SQLite dans la crate `om-repo`, faux et suite de contrat communs |
 
 ## 15. Écarts avec le scaffold actuel
 

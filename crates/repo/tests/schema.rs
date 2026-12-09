@@ -1,6 +1,6 @@
 //! Library schema: migrations, WAL, constraints and FTS5 search.
 
-use infra::db;
+use om_repo::db;
 use sqlx::SqlitePool;
 
 const LIBRARY_TABLES: &[&str] = &[

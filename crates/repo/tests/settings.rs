@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use infra::SqliteSettingsRepository;
-use infra::db;
 use om_core::testing::{ManualClock, MemoryEnvironment, MemorySecretStore};
 use om_core::{SettingSource, SettingValue, SettingsService};
+use om_repo::SqliteSettingsRepository;
+use om_repo::db;
 
 const TIMEOUT_KEY: &str = "network.timeout_ms";
 const PARALLELISM_KEY: &str = "library.scan_parallelism";
