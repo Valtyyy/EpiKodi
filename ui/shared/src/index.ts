@@ -19,6 +19,7 @@ export type { InputAction } from "./generated/InputAction";
 export type { UiEvent } from "./generated/UiEvent";
 export type { SourceHealth } from "./generated/SourceHealth";
 export type { SourceStatus } from "./generated/SourceStatus";
+export type { ScanReport } from "./generated/ScanReport";
 
 export {
   useRovingGrid,

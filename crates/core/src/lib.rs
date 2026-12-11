@@ -7,6 +7,7 @@ pub mod events;
 pub mod input;
 pub mod ping;
 pub mod repository;
+pub mod scan;
 pub mod secrets;
 pub mod settings;
 pub mod source;
@@ -28,6 +29,7 @@ pub use repository::{
     PairedDevice, PlaybackProgress, ProgressRepository, Repositories, Source, SourceKind,
     SourceRepository, SourceUpdate,
 };
+pub use scan::{ScanChange, ScanError, ScanPlan, ScanReport, ScanService};
 pub use secrets::{
     SecretError, SecretKey, SecretSource, SecretState, SecretStatus, SecretStore, SecretValue,
 };

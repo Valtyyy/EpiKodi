@@ -6,8 +6,8 @@ use std::sync::Arc;
 use infra::{KeyringSecretStore, LocalFolderProvider, ProcessEnvironment, SystemClock};
 use om_core::{
     AppError, Clock, Environment, EventBus, HealthPolicy, InputService, PingService, Repositories,
-    SecretStore, SettingWarning, SettingsService, SourceKind, SourceRegistry, SourceRepository,
-    UiBridge,
+    ScanService, SecretStore, SettingWarning, SettingsService, SourceKind, SourceRegistry,
+    SourceRepository, UiBridge,
 };
 use tauri::Manager;
 use tokio::sync::Semaphore;
@@ -19,6 +19,7 @@ pub struct Services {
     pub events: EventBus,
     pub input: InputService,
     pub ping: PingService,
+    pub scan: ScanService,
     pub settings: SettingsService,
     pub sources: SourceRegistry,
 }
@@ -94,9 +95,17 @@ async fn assemble(
         settings.view().current().scan_parallelism as usize,
     ));
     register_local_sources(&sources, repos.sources.as_ref(), &walk_permits).await;
+    let scan = ScanService::new(
+        sources.clone(),
+        repos.sources,
+        repos.media,
+        settings.view(),
+        Arc::new(SystemClock),
+    );
     Services {
         input: InputService::new(ui),
         ping: PingService::new(Arc::new(SystemClock), events.clone()),
+        scan,
         settings,
         sources,
         events,
@@ -129,6 +138,7 @@ pub fn register<R: tauri::Runtime>(app: &impl Manager<R>, services: Services) {
         events,
         input,
         ping,
+        scan,
         settings,
         sources,
     } = services;
@@ -136,6 +146,7 @@ pub fn register<R: tauri::Runtime>(app: &impl Manager<R>, services: Services) {
     app.manage(events);
     app.manage(input);
     app.manage(ping);
+    app.manage(scan);
     app.manage(settings);
     app.manage(sources);
 }
@@ -164,6 +175,7 @@ mod tests {
         assert!(app.try_state::<EventBus>().is_some(), "EventBus");
         assert!(app.try_state::<InputService>().is_some(), "InputService");
         assert!(app.try_state::<PingService>().is_some(), "PingService");
+        assert!(app.try_state::<ScanService>().is_some(), "ScanService");
         assert!(
             app.try_state::<SettingsService>().is_some(),
             "SettingsService"

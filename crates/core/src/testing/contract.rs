@@ -28,7 +28,7 @@ macro_rules! repository_contract_tests {
             source_operations_on_unknown_id_are_not_found,
             upsert_keeps_id_and_link_and_clears_missing,
             upsert_is_atomic_and_needs_a_source,
-            mark_missing_only_stamps_unseen_present_files,
+            mark_missing_only_stamps_given_present_files,
             purge_removes_old_missing_files_but_keeps_works_and_progress,
             deleting_a_source_removes_its_files,
             items_insert_get_and_link,
@@ -83,6 +83,10 @@ fn file(id: &str, rel_path: &str, size: u64) -> NewMediaFile {
         size,
         mtime_ms: 10,
     }
+}
+
+fn ids<const N: usize>(ids: [&str; N]) -> Vec<String> {
+    ids.map(String::from).to_vec()
 }
 
 fn movie(id: &str) -> NewMediaItem {
@@ -178,8 +182,10 @@ where
 {
     let (repos, clock) = setup(make).await;
     repos.sources.insert(local("a", "Films")).await.unwrap();
-    assert_eq!(repos.sources.begin_generation("a").await.unwrap(), 1);
-    assert_eq!(repos.sources.begin_generation("a").await.unwrap(), 2);
+    assert_eq!(repos.sources.begin_generation("a", 0).await.unwrap(), 1);
+    assert_eq!(repos.sources.begin_generation("a", 1).await.unwrap(), 2);
+    // A stale base is refused and consumes nothing.
+    assert_code(repos.sources.begin_generation("a", 1).await, CONFLICT);
     clock.advance(500);
     repos.sources.mark_scanned("a").await.unwrap();
     let s = repos.sources.get("a").await.unwrap().unwrap();
@@ -200,7 +206,7 @@ where
     };
     assert_code(repos.sources.update("nope", update).await, NOT_FOUND);
     assert_code(repos.sources.delete("nope").await, NOT_FOUND);
-    assert_code(repos.sources.begin_generation("nope").await, NOT_FOUND);
+    assert_code(repos.sources.begin_generation("nope", 0).await, NOT_FOUND);
     assert_code(repos.sources.mark_scanned("nope").await, NOT_FOUND);
 }
 
@@ -218,7 +224,7 @@ where
         .unwrap();
     repos.media.insert_item(movie("m1")).await.unwrap();
     repos.media.link_file("f1", "m1").await.unwrap();
-    repos.media.mark_missing("s", 2).await.unwrap();
+    repos.media.mark_missing("s", &ids(["f1"])).await.unwrap();
 
     // Seen again by generation 2 under a fresh id: the row keeps its identity.
     repos
@@ -268,7 +274,7 @@ where
     assert_eq!(paths, ["a.mkv"]);
 }
 
-pub async fn mark_missing_only_stamps_unseen_present_files<F, Fut>(make: F)
+pub async fn mark_missing_only_stamps_given_present_files<F, Fut>(make: F)
 where
     F: FnOnce(Arc<ManualClock>) -> Fut,
     Fut: Future<Output = Repositories>,
@@ -283,17 +289,18 @@ where
         .upsert_files("t", 1, &[file("g1", "a.mkv", 1)])
         .await
         .unwrap();
-    repos
-        .media
-        .upsert_files("s", 2, &[file("f1", "a.mkv", 1)])
-        .await
-        .unwrap();
 
     clock.advance(10);
-    assert_eq!(repos.media.mark_missing("s", 2).await.unwrap(), 1);
+    // "g1" belongs to another source and "nope" does not exist: both ignored.
+    let batch = ids(["f2", "g1", "nope"]);
+    assert_eq!(repos.media.mark_missing("s", &batch).await.unwrap(), 1);
     // Already missing: the first date is kept.
     clock.advance(10);
-    assert_eq!(repos.media.mark_missing("s", 2).await.unwrap(), 0);
+    assert_eq!(
+        repos.media.mark_missing("s", &ids(["f2"])).await.unwrap(),
+        0
+    );
+    assert_eq!(repos.media.mark_missing("s", &[]).await.unwrap(), 0);
 
     let missing: Vec<_> = repos
         .media
@@ -320,8 +327,16 @@ where
 {
     let (repos, clock) = setup(make).await;
     repos.sources.insert(local("s", "Films")).await.unwrap();
+    repos.sources.insert(local("o", "Autre")).await.unwrap();
     let batch = [file("old", "a.mkv", 1), file("new", "b.mkv", 1)];
     repos.media.upsert_files("s", 1, &batch).await.unwrap();
+    let other = [file("other", "a.mkv", 1)];
+    repos.media.upsert_files("o", 1, &other).await.unwrap();
+    repos
+        .media
+        .mark_missing("o", &ids(["other"]))
+        .await
+        .unwrap();
     repos.media.insert_item(movie("m1")).await.unwrap();
     repos.media.link_file("old", "m1").await.unwrap();
     repos.progress.save("m1", 42).await.unwrap();
@@ -331,12 +346,13 @@ where
         .upsert_files("s", 2, &[file("new", "b.mkv", 1)])
         .await
         .unwrap();
-    repos.media.mark_missing("s", 2).await.unwrap();
+    repos.media.mark_missing("s", &ids(["old"])).await.unwrap();
     clock.advance(100);
-    repos.media.upsert_files("s", 3, &[]).await.unwrap();
-    repos.media.mark_missing("s", 3).await.unwrap();
+    repos.media.mark_missing("s", &ids(["new"])).await.unwrap();
 
-    assert_eq!(repos.media.purge_missing(START_MS).await.unwrap(), 1);
+    assert_eq!(repos.media.purge_missing("s", START_MS).await.unwrap(), 1);
+    // Another source's expired file is left to that source's own purge.
+    assert_eq!(repos.media.list_files("o").await.unwrap().len(), 1);
     let ids: Vec<_> = repos
         .media
         .list_files("s")
