@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use futures_util::stream::BoxStream;
+use serde::{Deserialize, Serialize};
 
 /// Stable identifier of a file inside its source: a relative path with `/`
 /// separators, the same value stored in `media_file.rel_path`.
@@ -57,7 +58,10 @@ pub struct SourceEntry {
 
 /// Reachability of a source. `Slow` is decided by the registry from measured
 /// latencies (ADR-004), a provider itself only reports `Online` or `Unreachable`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum SourceHealth {
     Online,
     Slow,

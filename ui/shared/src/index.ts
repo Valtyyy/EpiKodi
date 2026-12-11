@@ -17,6 +17,8 @@ export type { SettingsPatch } from "./generated/SettingsPatch";
 export type { SettingsSnapshot } from "./generated/SettingsSnapshot";
 export type { InputAction } from "./generated/InputAction";
 export type { UiEvent } from "./generated/UiEvent";
+export type { SourceHealth } from "./generated/SourceHealth";
+export type { SourceStatus } from "./generated/SourceStatus";
 
 export {
   useRovingGrid,

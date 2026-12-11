@@ -2,9 +2,18 @@
 
 use tokio::sync::broadcast;
 
+use crate::SourceHealth;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppEvent {
-    Pinged { name: String },
+    Pinged {
+        name: String,
+    },
+    /// Published by `SourceRegistry` on every state change only.
+    SourceHealthChanged {
+        source_id: String,
+        health: SourceHealth,
+    },
 }
 
 #[derive(Clone)]

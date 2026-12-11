@@ -26,6 +26,7 @@ infra = { path = "../crates/infra" }
 om-repo = { path = "../crates/repo" }
 player-mpv = { path = "../crates/player-mpv" }
 remote-api = { path = "../crates/remote-api" }
+tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 om-core = { path = "../crates/core", features = ["testing"] }

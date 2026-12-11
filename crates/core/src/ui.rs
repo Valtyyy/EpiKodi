@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::InputAction;
+use crate::{InputAction, SourceHealth};
 
 /// Everything core pushes to the TV interface. Serialised as `{ "type": ..., ... }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -12,6 +12,12 @@ use crate::InputAction;
 pub enum UiEvent {
     /// An input from another device (phone remote), handled like a living-room key.
     Input { action: InputAction },
+    /// A source changed state (`SourceRegistry`); the initial states come from
+    /// the `get_source_health` command.
+    SourceHealth {
+        source_id: String,
+        health: SourceHealth,
+    },
 }
 
 /// Implemented with `AppHandle::emit` in `src-tauri`; services never see Tauri.

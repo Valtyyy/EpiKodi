@@ -9,6 +9,7 @@ pub mod repository;
 pub mod secrets;
 pub mod settings;
 pub mod source;
+pub mod source_registry;
 // Fakes are test doubles only: the feature keeps them out of production builds.
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -36,4 +37,5 @@ pub use settings::{
 pub use source::{
     EntryRef, PlaybackLocator, SourceEntry, SourceError, SourceHealth, SourceProvider,
 };
+pub use source_registry::{HealthPolicy, SourceRegistry, SourceStatus};
 pub use ui::{UiBridge, UiEvent};
