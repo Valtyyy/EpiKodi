@@ -245,6 +245,7 @@ Hexagones : ports. `SourceRegistry` découple la médiathèque des extensions : 
 | `MediaRepository`, `SourceRepository`, `ProgressRepository`, `DeviceRepository`, `ExtensionRepository`, `SettingsRepository` | SQLite via `sqlx` (`om-repo`) | `MemoryRepositories` (état partagé) ; la même suite de contrat tourne aussi sur SQLite `:memory:` ([ADR-0009](docs/adr/0009-persistance-dans-om-repo.md)) |
 | `SourceProvider` | Dossier local, SMB, extension | Arborescence en mémoire avec pannes programmables |
 | `MetadataProvider` | TMDB, MusicBrainz + Cover Art Archive | Réponses enregistrées |
+| `AudioTagReader` | `lofty`, sur le pool `spawn_blocking` borné, via `SourceProvider::read_at` (local comme SMB) | Tags programmés par chemin |
 | `ArtworkStore` | Fichiers dans le répertoire de données | En mémoire |
 | `SecretStore` | Secret Service (`keyring`) | En mémoire |
 | `CredentialStore` | Secret Service (`keyring`), entrée `source:<credential_ref>` ([ADR-0010](docs/adr/0010-identifiants-des-sources.md)) | En mémoire |
@@ -329,6 +330,7 @@ Trois garde-fous :
 Le `ScanService` (`crates/core/src/scan.rs`) sépare la lecture de l'écriture :
 
 - **`scan(source)`** ne fait que lire. Il compare le parcours à la base et renvoie un `ScanPlan`, la liste des changements : ajouté, modifié, inchangé, revenu, absent. Toute erreur de parcours renvoie `Err` et rien n'est écrit. Une source déjà `Unreachable` dans le registre n'est pas parcourue. Un nom `Unsupported` est ignoré. Un dossier `Unlisted` ne produit aucun « absent » sous lui.
+- **Tags audio.** Pendant `scan`, les fichiers audio ajoutés, modifiés ou revenus (reconnus à leur extension) passent par l'`AudioTagReader`, quelques-uns à la fois (`library.scan_parallelism`). Un fichier inchangé n'est relu que s'il n'a pas encore de tags enregistrés. Le plan porte, par chemin, les tags du fichier complétés champ par champ par l'arborescence `Artiste/Album/01 - Titre`, et `apply` les enregistre avec le fichier (table `audio_tags`), dans la même transaction. Un artiste tagué sans artiste d'album sert aussi d'artiste d'album, avant tout nom de dossier. Un fichier sans tag ou illisible garde ce que disent ses dossiers. Un fichier lent une fois n'a pas de tags enregistrés et sera relu au scan suivant. Aucun des deux n'interrompt le scan. Seule une panne l'interrompt, comme un parcours, sans rien écrire (C6) : des délais dépassés répétés ouvrent le coupe-circuit et deviennent une panne. Des tags enregistrés sont effacés si le fichier change sans être relu. La reconnaissance (EPIC 06) les transformera en pistes.
 - **`apply(plan)`** écrit. Il passe la source de la génération du plan à la suivante en une seule opération (comparer et incrémenter) : un plan refusé parce qu'un autre scan a été appliqué entre-temps ne consomme aucune génération. Il écrit ensuite les fichiers vus par lots de 500 (une transaction par lot), puis seulement marque les absents par leurs identifiants, par lots aussi. Un échec en cours de route ne marque donc aucun fichier absent à tort. `last_scan_at` n'est mis à jour que si le parcours était complet (aucun dossier `Unlisted`).
 - **`rescan(source)`** enchaîne scan, application et purge de cette source, une seule fois à la fois par source. Un échec de la purge est journalisé sans masquer le rapport du scan déjà écrit. C'est le déclenchement manuel (commande `rescan_source`). `run_periodic` le lance sur toutes les sources au démarrage puis à intervalle régulier.
 - **Purge.** Supprime les fichiers d'une source absents depuis plus de `library.purge_grace_days`. Elle est limitée à la source scannée : purger une autre source pourrait supprimer un fichier que son scan en cours s'apprête à marquer comme revenu. L'œuvre, sa progression et ses favoris restent : un fichier revenu avant la purge garde son identifiant et son lien vers l'œuvre.
@@ -904,7 +906,7 @@ erDiagram
     }
 ```
 
-Autres tables : `artwork`, `person`/`credit` (casting), `genre`, `season`, `artist`, `album`, `match_candidate`, `enrichment_job`, `paired_device` (empreinte de jeton, `last_seen`), `setting`, `media_fts` (FTS5). Dictionnaire complet des champs, conventions et règles des migrations : [docs/technique/modele-de-donnees.md](docs/technique/modele-de-donnees.md).
+Autres tables : `artwork`, `person`/`credit` (casting), `genre`, `season`, `artist`, `album`, `match_candidate`, `enrichment_job`, `paired_device` (empreinte de jeton, `last_seen`), `setting`, `media_fts` (FTS5), `audio_tags`. Dictionnaire complet des champs, conventions et règles des migrations : [docs/technique/modele-de-donnees.md](docs/technique/modele-de-donnees.md).
 
 ## 11. Choix de stack
 

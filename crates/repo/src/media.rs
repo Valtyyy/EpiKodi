@@ -5,7 +5,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use om_core::repository::{conflict, not_found};
 use om_core::{
-    AppError, Clock, MediaFile, MediaItem, MediaKind, MediaRepository, NewMediaFile, NewMediaItem,
+    AppError, AudioTags, Clock, MediaFile, MediaItem, MediaKind, MediaRepository, NewMediaFile,
+    NewMediaItem,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqlitePool};
@@ -44,6 +45,27 @@ fn file_from_row(row: &SqliteRow) -> Result<MediaFile, AppError> {
             .try_get::<Option<i64>, _>("missing_since")
             .map_err(db_error)?
             .map(from_sql),
+        has_audio_tags: row.try_get("has_audio_tags").map_err(db_error)?,
+    })
+}
+
+/// SQLite integers are `i64`; tags never come near the limits.
+fn opt_u64(row: &SqliteRow, column: &str) -> Result<Option<u64>, AppError> {
+    Ok(row
+        .try_get::<Option<i64>, _>(column)
+        .map_err(db_error)?
+        .map(from_sql))
+}
+
+fn tags_from_row(row: &SqliteRow) -> Result<AudioTags, AppError> {
+    Ok(AudioTags {
+        title: row.try_get("title").map_err(db_error)?,
+        artist: row.try_get("artist").map_err(db_error)?,
+        album_artist: row.try_get("album_artist").map_err(db_error)?,
+        album: row.try_get("album").map_err(db_error)?,
+        track: opt_u64(row, "track")?.and_then(|n| u32::try_from(n).ok()),
+        disc: opt_u64(row, "disc")?.and_then(|n| u32::try_from(n).ok()),
+        duration_ms: opt_u64(row, "duration_ms")?,
     })
 }
 
@@ -84,7 +106,8 @@ fn item_from_row(row: &SqliteRow) -> Result<MediaItem, AppError> {
 impl MediaRepository for SqliteMediaRepository {
     async fn list_files(&self, source_id: &str) -> Result<Vec<MediaFile>, AppError> {
         sqlx::query(
-            "SELECT id, source_id, media_item_id, rel_path, size, mtime, generation, missing_since \
+            "SELECT id, source_id, media_item_id, rel_path, size, mtime, generation, missing_since, \
+             EXISTS (SELECT 1 FROM audio_tags WHERE file_id = media_file.id) AS has_audio_tags \
              FROM media_file WHERE source_id = ?1 ORDER BY rel_path",
         )
         .bind(source_id)
@@ -120,12 +143,26 @@ impl MediaRepository for SqliteMediaRepository {
             return Err(not_found("Source", source_id));
         }
         for file in files {
-            // On a known path the row keeps its id and its link to a work.
+            // Stored tags describe the version of the file they were read
+            // from: a new size or mtime without new tags drops them.
             sqlx::query(
+                "DELETE FROM audio_tags WHERE file_id IN (SELECT id FROM media_file \
+                 WHERE source_id = ?1 AND rel_path = ?2 AND (size <> ?3 OR mtime <> ?4))",
+            )
+            .bind(source_id)
+            .bind(&file.rel_path)
+            .bind(to_sql(file.size))
+            .bind(to_sql(file.mtime_ms))
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+            // On a known path the row keeps its id and its link to a work.
+            let id: String = sqlx::query_scalar(
                 "INSERT INTO media_file (id, source_id, rel_path, size, mtime, generation) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
                  ON CONFLICT (source_id, rel_path) DO UPDATE SET size = excluded.size, \
-                 mtime = excluded.mtime, generation = excluded.generation, missing_since = NULL",
+                 mtime = excluded.mtime, generation = excluded.generation, missing_since = NULL \
+                 RETURNING id",
             )
             .bind(&file.id)
             .bind(source_id)
@@ -133,12 +170,30 @@ impl MediaRepository for SqliteMediaRepository {
             .bind(to_sql(file.size))
             .bind(to_sql(file.mtime_ms))
             .bind(to_sql(generation))
-            .execute(&mut *tx)
+            .fetch_one(&mut *tx)
             .await
             .map_err(|e| match violation(&e) {
                 Some(Violation::Unique) => conflict("Fichier", &file.id),
                 _ => db_error(e),
             })?;
+            if let Some(tags) = &file.audio_tags {
+                sqlx::query(
+                    "INSERT OR REPLACE INTO audio_tags \
+                     (file_id, title, artist, album_artist, album, track, disc, duration_ms) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )
+                .bind(&id)
+                .bind(&tags.title)
+                .bind(&tags.artist)
+                .bind(&tags.album_artist)
+                .bind(&tags.album)
+                .bind(tags.track.map(i64::from))
+                .bind(tags.disc.map(i64::from))
+                .bind(tags.duration_ms.map(to_sql))
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            }
         }
         tx.commit().await.map_err(db_error)
     }
@@ -178,6 +233,20 @@ impl MediaRepository for SqliteMediaRepository {
                 .await
                 .map_err(db_error)?;
         Ok(done.rows_affected())
+    }
+
+    async fn audio_tags(&self, file_id: &str) -> Result<Option<AudioTags>, AppError> {
+        sqlx::query(
+            "SELECT title, artist, album_artist, album, track, disc, duration_ms \
+             FROM audio_tags WHERE file_id = ?1",
+        )
+        .bind(file_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?
+        .as_ref()
+        .map(tags_from_row)
+        .transpose()
     }
 
     async fn insert_item(&self, item: NewMediaItem) -> Result<MediaItem, AppError> {
