@@ -247,6 +247,7 @@ Hexagones : ports. `SourceRegistry` découple la médiathèque des extensions : 
 | `MetadataProvider` | TMDB, MusicBrainz + Cover Art Archive | Réponses enregistrées |
 | `ArtworkStore` | Fichiers dans le répertoire de données | En mémoire |
 | `SecretStore` | Secret Service (`keyring`) | En mémoire |
+| `CredentialStore` | Secret Service (`keyring`), entrée `source:<credential_ref>` ([ADR-0010](docs/adr/0010-identifiants-des-sources.md)) | En mémoire |
 | `PlayerEngine` | libmpv | Moteur scripté, émet des événements à la demande |
 | `ExtensionRuntime` | Processus `ext-host` | Hôte en mémoire |
 | `UiBridge` | `AppHandle::emit` | Enregistreur |
@@ -290,7 +291,7 @@ pub enum PlaybackLocator {
 
 **Santé d'une source.** Un moniteur de fond maintient `Online | Slow | Unreachable`. Chaque appel distant a un délai maximal. Après plusieurs échecs, le coupe-circuit rend la source `Unreachable` immédiatement, sans nouvelle attente. L'état est diffusé à l'interface, qui l'affiche en clair et grise les médias concernés. Les données de la médiathèque viennent toujours de SQLite (C6).
 
-**Identifiants SMB.** `sources.credential_ref` ne contient qu'une référence vers le Secret Service. Si aucun trousseau n'est disponible, l'ajout d'une source authentifiée échoue avec un message explicite plutôt que de stocker le mot de passe en clair. Un partage invité reste possible.
+**Identifiants SMB.** `sources.credential_ref` ne contient qu'une référence vers le Secret Service, lue par le port `CredentialStore`. Le trousseau ne contient que le mot de passe ; `location` porte le reste : `smb://[domaine;]utilisateur@hôte[:port]/partage[/dossier…]`. Si aucun trousseau n'est disponible, l'ajout d'une source authentifiée échoue avec un message explicite plutôt que de stocker le mot de passe en clair. Un partage invité reste possible (pas d'utilisateur dans `location`). Des identifiants refusés remontent `SourceError::CredentialsRefused`, distinct d'une panne ([ADR-0010](docs/adr/0010-identifiants-des-sources.md)).
 
 ### Algorithme de scan
 
@@ -989,6 +990,7 @@ Le suivi 1 tombe maintenant : le test vidéo et le test SMB sont à lancer immé
 | 007 | Widgets déclaratifs |
 | [008](docs/adr/0008-configuration-a-chaud-et-invariants.md) | Configuration à chaud, secrets en écriture seule, invariants non configurables |
 | [009](docs/adr/0009-persistance-dans-om-repo.md) | Persistance SQLite dans la crate `om-repo`, faux et suite de contrat communs |
+| [010](docs/adr/0010-identifiants-des-sources.md) | Identifiants des sources : port `CredentialStore` séparé de `SecretStore` |
 
 ## 15. Écarts avec le scaffold actuel
 

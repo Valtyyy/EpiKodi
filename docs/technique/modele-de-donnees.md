@@ -49,8 +49,8 @@ Dictionnaire des champs de la base SQLite. Vue d'ensemble et diagramme : [ARCHIT
 | `id` | TEXT | PK | |
 | `kind` | TEXT | `local`, `smb`, `extension` | Type de fournisseur |
 | `name` | TEXT | non nul | Nom affiché |
-| `location` | TEXT | non nul | Chemin local, URL `smb://` ou identifiant de source d'extension |
-| `credential_ref` | TEXT | nullable | Référence vers le Secret Service, **jamais le secret** (C7) |
+| `location` | TEXT | non nul | Chemin local, URL `smb://[domaine;]utilisateur@hôte[:port]/partage[/dossier…]` (sans mot de passe, ADR-0010) ou identifiant de source d'extension |
+| `credential_ref` | TEXT | nullable | Référence `[a-z0-9:_-]` vers le Secret Service (`CredentialStore`), **jamais le secret** (C7) |
 | `extension_id` | TEXT | FK `extension`, cascade | Renseigné si et seulement si `kind = 'extension'` |
 | `current_generation` | INTEGER | ≥ 0, défaut 0 | Génération du dernier scan complet |
 | `created_at` | INTEGER | non nul | Date d'ajout |
