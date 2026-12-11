@@ -12,8 +12,12 @@ futures-util.workspace = true
 walkdir.workspace = true
 keyring.workspace = true
 dbus-secret-service.workspace = true
+smb.workspace = true
+smb-fscc.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros", "time"] }
+om-core = { path = "../core", features = ["testing"] }
+tokio = { workspace = true, features = ["rt", "macros", "time", "test-util"] }
 tempfile.workspace = true
