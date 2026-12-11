@@ -24,6 +24,8 @@ dbus-secret-service = { version = "4.1", features = ["crypto-rust"] }
 # SMB client (ADR-004). Never in `core`.
 smb = "0.12"
 smb-fscc = "0.12"
+# Audio tags (ARCHITECTURE §15), read on the blocking pool. Never in `core`.
+lofty = "0.26"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 # No `panic = "abort"`: a panic in a service thread must not kill the whole app.

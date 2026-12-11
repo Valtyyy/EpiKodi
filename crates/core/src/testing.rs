@@ -6,17 +6,17 @@ mod repositories;
 pub use repositories::MemoryRepositories;
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream};
 
 use crate::{
-    AppError, Clock, CredentialRef, CredentialStore, EntryRef, Environment, PlaybackLocator,
-    SecretError, SecretKey, SecretStore, SecretValue, SettingsRepository, SourceEntry, SourceError,
-    SourceHealth, SourceProvider, UiBridge, UiEvent,
+    AppError, AudioTagReader, AudioTags, Clock, CredentialRef, CredentialStore, EntryRef,
+    Environment, PlaybackLocator, SecretError, SecretKey, SecretStore, SecretValue,
+    SettingsRepository, SourceEntry, SourceError, SourceHealth, SourceProvider, UiBridge, UiEvent,
 };
 
 /// Clock that only moves when told to.
@@ -390,5 +390,54 @@ impl SourceProvider for MemorySourceProvider {
         let n = buf.len().min(contents.len() - start);
         buf[..n].copy_from_slice(&contents[start..start + n]);
         Ok(n)
+    }
+}
+
+/// In-memory `AudioTagReader`: returns the tags set for a path, or none.
+/// It reads one byte through the provider first, so an outage of the source
+/// surfaces as an error exactly like with the real reader. `fail` makes every
+/// read fail with the given error instead.
+#[derive(Default)]
+pub struct MemoryTagReader {
+    tags: Mutex<BTreeMap<EntryRef, AudioTags>>,
+    reads: Mutex<Vec<EntryRef>>,
+    failure: Mutex<Option<SourceError>>,
+}
+
+impl MemoryTagReader {
+    pub fn set(&self, rel_path: &str, tags: AudioTags) {
+        let entry = EntryRef::new(rel_path).expect("valid test path");
+        self.tags.lock().unwrap().insert(entry, tags);
+    }
+
+    pub fn fail(&self, error: Option<SourceError>) {
+        *self.failure.lock().unwrap() = error;
+    }
+
+    /// Paths read so far, in order, then forgets them.
+    pub fn take_reads(&self) -> Vec<EntryRef> {
+        std::mem::take(&mut *self.reads.lock().unwrap())
+    }
+}
+
+#[async_trait]
+impl AudioTagReader for MemoryTagReader {
+    async fn read(
+        &self,
+        provider: Arc<dyn SourceProvider>,
+        entry: &SourceEntry,
+    ) -> Result<AudioTags, SourceError> {
+        self.reads.lock().unwrap().push(entry.entry.clone());
+        if let Some(error) = self.failure.lock().unwrap().clone() {
+            return Err(error);
+        }
+        provider.read_at(&entry.entry, 0, &mut [0; 1]).await?;
+        Ok(self
+            .tags
+            .lock()
+            .unwrap()
+            .get(&entry.entry)
+            .cloned()
+            .unwrap_or_default())
     }
 }

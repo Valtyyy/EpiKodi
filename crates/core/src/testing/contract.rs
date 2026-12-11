@@ -12,8 +12,8 @@ use serde_json::json;
 use super::ManualClock;
 use crate::repository::{CONFLICT, NOT_FOUND};
 use crate::{
-    AppError, ExtensionStatus, MediaKind, NewDevice, NewExtension, NewMediaFile, NewMediaItem,
-    NewSource, Repositories, SourceKind, SourceUpdate,
+    AppError, AudioTags, ExtensionStatus, MediaKind, NewDevice, NewExtension, NewMediaFile,
+    NewMediaItem, NewSource, Repositories, SourceKind, SourceUpdate,
 };
 
 /// Expands to one `#[tokio::test]` per contract case. The calling crate needs
@@ -30,6 +30,7 @@ macro_rules! repository_contract_tests {
             upsert_is_atomic_and_needs_a_source,
             mark_missing_only_stamps_given_present_files,
             purge_removes_old_missing_files_but_keeps_works_and_progress,
+            audio_tags_follow_the_version_of_their_file,
             deleting_a_source_removes_its_files,
             items_insert_get_and_link,
             progress_save_get_clear,
@@ -82,6 +83,7 @@ fn file(id: &str, rel_path: &str, size: u64) -> NewMediaFile {
         rel_path: rel_path.into(),
         size,
         mtime_ms: 10,
+        audio_tags: None,
     }
 }
 
@@ -367,6 +369,73 @@ where
         repos.progress.get("m1").await.unwrap().unwrap().position_ms,
         42
     );
+}
+
+pub async fn audio_tags_follow_the_version_of_their_file<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, clock) = setup(make).await;
+    repos.sources.insert(local("s", "Musique")).await.unwrap();
+    let tags = AudioTags {
+        title: Some("Été indien".into()),
+        artist: Some("Joe Dassin".into()),
+        album_artist: Some("Joe Dassin".into()),
+        album: Some("Joe Dassin".into()),
+        track: Some(4),
+        disc: Some(1),
+        duration_ms: Some(240_000),
+    };
+    let tagged = |id: &str, size: u64| NewMediaFile {
+        audio_tags: Some(tags.clone()),
+        ..file(id, "a.flac", size)
+    };
+    let has_tags = || async {
+        let files = repos.media.list_files("s").await.unwrap();
+        files[0].has_audio_tags
+    };
+    repos
+        .media
+        .upsert_files("s", 1, &[tagged("f1", 1)])
+        .await
+        .unwrap();
+    assert!(has_tags().await);
+    assert_eq!(
+        repos.media.audio_tags("f1").await.unwrap(),
+        Some(tags.clone())
+    );
+
+    // Seen unchanged without a new read: the tags stay.
+    repos
+        .media
+        .upsert_files("s", 2, &[file("x", "a.flac", 1)])
+        .await
+        .unwrap();
+    assert!(has_tags().await);
+    // Changed without a new read: they described the old version.
+    repos
+        .media
+        .upsert_files("s", 3, &[file("x", "a.flac", 2)])
+        .await
+        .unwrap();
+    assert!(!has_tags().await);
+    assert_eq!(repos.media.audio_tags("f1").await.unwrap(), None);
+
+    // Read again: stored under the row's id, not the fresh one.
+    repos
+        .media
+        .upsert_files("s", 4, &[tagged("x", 2)])
+        .await
+        .unwrap();
+    assert_eq!(repos.media.audio_tags("f1").await.unwrap(), Some(tags));
+    assert_eq!(repos.media.audio_tags("x").await.unwrap(), None);
+
+    // Purging the file purges its tags.
+    repos.media.mark_missing("s", &ids(["f1"])).await.unwrap();
+    clock.advance(1);
+    assert_eq!(repos.media.purge_missing("s", START_MS).await.unwrap(), 1);
+    assert_eq!(repos.media.audio_tags("f1").await.unwrap(), None);
 }
 
 pub async fn deleting_a_source_removes_its_files<F, Fut>(make: F)

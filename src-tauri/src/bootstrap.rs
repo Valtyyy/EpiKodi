@@ -3,7 +3,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use infra::{KeyringSecretStore, LocalFolderProvider, ProcessEnvironment, SystemClock};
+use infra::{
+    KeyringSecretStore, LocalFolderProvider, LoftyTagReader, ProcessEnvironment, SystemClock,
+};
 use om_core::{
     AppError, Clock, Environment, EventBus, HealthPolicy, InputService, PingService, Repositories,
     ScanService, SecretStore, SettingWarning, SettingsService, SourceKind, SourceRegistry,
@@ -89,8 +91,8 @@ async fn assemble(
         ui.clone(),
         HealthPolicy::default(),
     );
-    // Shared by every local walk (and later the audio tags): bounded by the
-    // scan parallelism read at startup.
+    // Shared by every local walk and the audio tags: bounded by the scan
+    // parallelism read at startup.
     let walk_permits = Arc::new(Semaphore::new(
         settings.view().current().scan_parallelism as usize,
     ));
@@ -101,6 +103,7 @@ async fn assemble(
         repos.media,
         settings.view(),
         Arc::new(SystemClock),
+        Arc::new(LoftyTagReader::new(walk_permits)),
     );
     Services {
         input: InputService::new(ui),

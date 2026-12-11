@@ -6,20 +6,25 @@
 //! anything is written, so an outage mid-scan can never read as deleted files
 //! (C6). A file no longer seen is only marked missing; it is purged after the
 //! grace period, so its work keeps progress and favorites if the disk returns.
+//!
+//! The scan also reads the tags of added and modified audio files (#42), the
+//! folders filling what the tags lack. A tag read that fails because the
+//! source is down ends the scan like a failed listing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use futures_util::StreamExt;
 use futures_util::future::join_all;
+use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::Serialize;
 use tokio::time::{Instant, timeout_at};
 
 use crate::repository::{CONFLICT, NOT_FOUND};
 use crate::{
-    AppError, Clock, EntryRef, MediaFile, MediaRepository, NewMediaFile, SettingsView, SourceEntry,
-    SourceError, SourceHealth, SourceRegistry, SourceRepository,
+    AppError, AudioTagReader, AudioTags, Clock, EntryRef, MediaFile, MediaRepository, NewMediaFile,
+    SettingsView, SourceEntry, SourceError, SourceHealth, SourceProvider, SourceRegistry,
+    SourceRepository, is_audio,
 };
 
 /// Files written per transaction: bounds how long the write lock is held.
@@ -49,6 +54,10 @@ pub struct ScanPlan {
     /// refuses the plan if another scan was applied since.
     pub base_generation: u64,
     pub changes: Vec<ScanChange>,
+    /// Tags read by this scan, by path: the file's tags first, its
+    /// `Artist/Album/` folders for the rest. [`ScanService::apply`] stores them
+    /// with their file; recognition (EPIC 06) turns them into tracks.
+    pub audio_tags: BTreeMap<EntryRef, AudioTags>,
     /// Every folder was listed. A scan with an `Unlisted` folder is still
     /// applied but does not stamp `last_scan_at`, which means a complete scan.
     pub complete: bool,
@@ -116,6 +125,7 @@ struct Inner {
     media: Arc<dyn MediaRepository>,
     settings: SettingsView,
     clock: Arc<dyn Clock>,
+    tags: Arc<dyn AudioTagReader>,
     /// Sources with a `rescan` in progress.
     running: Mutex<BTreeSet<String>>,
 }
@@ -174,6 +184,7 @@ impl ScanService {
         media: Arc<dyn MediaRepository>,
         settings: SettingsView,
         clock: Arc<dyn Clock>,
+        tags: Arc<dyn AudioTagReader>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -182,6 +193,7 @@ impl ScanService {
                 media,
                 settings,
                 clock,
+                tags,
                 running: Mutex::new(BTreeSet::new()),
             }),
         }
@@ -191,7 +203,8 @@ impl ScanService {
     ///
     /// Following the `SourceProvider::enumerate` contract: an `Unsupported`
     /// entry is skipped, an `Unlisted` folder yields no `Missing` under it,
-    /// and any other error fails the whole scan.
+    /// and any other error fails the whole scan, as does an outage while
+    /// reading tags.
     pub async fn scan(&self, source_id: &str) -> Result<ScanPlan, ScanError> {
         let source = self
             .inner
@@ -230,12 +243,79 @@ impl ScanService {
             }
         }
 
+        let untagged: BTreeSet<String> = known
+            .iter()
+            .filter(|f| !f.has_audio_tags)
+            .map(|f| f.rel_path.clone())
+            .collect();
+        let changes = compare(&known, seen, &unlisted);
+        let audio_tags = self.read_tags(&provider, &changes, &untagged).await?;
         Ok(ScanPlan {
             source_id: source_id.to_owned(),
             base_generation: source.current_generation,
-            changes: compare(&known, seen, &unlisted),
+            changes,
+            audio_tags,
             complete: unlisted.is_empty(),
         })
+    }
+
+    /// Reads the tags of the audio files that need it, a few at a time
+    /// (`library.scan_parallelism`; the reader bounds its own blocking pool):
+    /// added, modified and restored ones (a file may have changed while it
+    /// was away, and coming back is rare), plus unchanged ones with no stored
+    /// tags, which covers a read that failed on an earlier scan and files
+    /// stored before tags were.
+    ///
+    /// A file that cannot be read on its own (gone since the listing,
+    /// unreadable) keeps what its folders say. One that timed out gets no
+    /// tags, so the next scan reads it again: one stall on a flaky share must
+    /// not throw the whole scan away. Only an outage stops here, before
+    /// anything is written (C6); the registry turns repeated timeouts into
+    /// `Unreachable` by opening the circuit.
+    async fn read_tags(
+        &self,
+        provider: &Arc<dyn SourceProvider>,
+        changes: &[ScanChange],
+        untagged: &BTreeSet<String>,
+    ) -> Result<BTreeMap<EntryRef, AudioTags>, ScanError> {
+        let parallel = self.inner.settings.current().scan_parallelism.max(1) as usize;
+        // Owned values: a stream over borrows is not provably `Send` here,
+        // and `run_periodic` must be spawnable.
+        let audio: Vec<SourceEntry> = changes
+            .iter()
+            .filter_map(|change| match change {
+                ScanChange::Added(entry)
+                | ScanChange::Modified { entry, .. }
+                | ScanChange::Restored { entry, .. } => Some(entry),
+                ScanChange::Unchanged { entry, .. } if untagged.contains(entry.entry.as_str()) => {
+                    Some(entry)
+                }
+                _ => None,
+            })
+            .filter(|entry| is_audio(&entry.entry))
+            .cloned()
+            .collect();
+        let reader = &self.inner.tags;
+        stream::iter(audio)
+            .map(|entry| {
+                let (reader, provider) = (reader.clone(), provider.clone());
+                async move {
+                    let from_path = AudioTags::from_path(&entry.entry);
+                    let tags = match reader.read(provider, &entry).await {
+                        Ok(tags) => tags.or(from_path),
+                        Err(
+                            e @ (SourceError::Unreachable(_) | SourceError::CredentialsRefused),
+                        ) => return Err(ScanError::Interrupted(e)),
+                        Err(SourceError::Timeout) => return Ok(None),
+                        Err(_) => from_path,
+                    };
+                    Ok(Some((entry.entry, tags)))
+                }
+            })
+            .buffer_unordered(parallel)
+            .try_filter_map(|read| async move { Ok(read) })
+            .try_collect()
+            .await
     }
 
     /// Writes a plan: a new generation, the seen files in batches, then the
@@ -248,6 +328,7 @@ impl ScanService {
             source_id,
             base_generation,
             changes,
+            mut audio_tags,
             complete,
         } = plan;
         let sources = &self.inner.sources;
@@ -297,6 +378,7 @@ impl ScanService {
                 rel_path: entry.entry.as_str().to_owned(),
                 size: entry.size,
                 mtime_ms: entry.modified_ms,
+                audio_tags: audio_tags.remove(&entry.entry),
             });
         }
 
@@ -446,7 +528,7 @@ fn compare(
 mod tests {
     use super::*;
     use crate::testing::{
-        ManualClock, MemoryRepositories, MemorySourceProvider, RecordingUiBridge,
+        ManualClock, MemoryRepositories, MemorySourceProvider, MemoryTagReader, RecordingUiBridge,
     };
     use crate::{
         EventBus, HealthPolicy, MediaKind, NewMediaItem, NewSource, Repositories, Settings,
@@ -463,6 +545,7 @@ mod tests {
         registry: SourceRegistry,
         disk: Arc<MemorySourceProvider>,
         clock: Arc<ManualClock>,
+        tags: Arc<MemoryTagReader>,
     }
 
     fn settings() -> Settings {
@@ -496,12 +579,14 @@ mod tests {
         );
         let disk = Arc::new(MemorySourceProvider::default());
         registry.register("disk", disk.clone());
+        let tags = Arc::new(MemoryTagReader::default());
         let scan = ScanService::new(
             registry.clone(),
             repos.sources.clone(),
             repos.media.clone(),
             SettingsView::fixed(settings()),
             clock.clone(),
+            tags.clone(),
         );
         Fixture {
             scan,
@@ -510,6 +595,7 @@ mod tests {
             registry,
             disk,
             clock,
+            tags,
         }
     }
 
@@ -783,6 +869,7 @@ mod tests {
                     rel_path: "b.mkv".into(),
                 },
             ],
+            audio_tags: BTreeMap::new(),
             complete: true,
         };
         let err = f.scan.apply(plan).await.unwrap_err();
@@ -904,6 +991,7 @@ mod tests {
             rel_path: "x.mkv".into(),
             size: 1,
             mtime_ms: 1,
+            audio_tags: None,
         };
         f.repos
             .media
@@ -945,6 +1033,9 @@ mod tests {
         async fn purge_missing(&self, _: &str, _: u64) -> Result<u64, AppError> {
             Err(AppError::new("storage", "disk full"))
         }
+        async fn audio_tags(&self, file_id: &str) -> Result<Option<AudioTags>, AppError> {
+            self.0.audio_tags(file_id).await
+        }
         async fn insert_item(&self, item: NewMediaItem) -> Result<crate::MediaItem, AppError> {
             self.0.insert_item(item).await
         }
@@ -965,6 +1056,7 @@ mod tests {
             Arc::new(FailingPurge(f.repos.media.clone())),
             SettingsView::fixed(settings()),
             f.clock.clone(),
+            f.tags.clone(),
         );
         f.disk.put("a.mkv", b"a", 1);
         let report = scan.rescan("disk").await.unwrap();
@@ -985,6 +1077,158 @@ mod tests {
         }
         let report = f.scan.rescan("disk").await.unwrap();
         assert_eq!(report.marked_missing, count as u64);
+    }
+
+    fn entry(rel_path: &str) -> EntryRef {
+        EntryRef::new(rel_path).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reads_tags_of_new_audio_files_and_fills_gaps_from_folders() {
+        let f = fixture().await;
+        f.disk.put(
+            "Musique/Daft Punk/Discovery/03 - Digital Love.flac",
+            b"x",
+            1,
+        );
+        f.disk
+            .put("Musique/Inconnu/Sans tag/01 - Intro.mp3", b"x", 1);
+        f.disk.put("Films/alien.mkv", b"x", 1);
+        f.tags.set(
+            "Musique/Daft Punk/Discovery/03 - Digital Love.flac",
+            AudioTags {
+                title: Some("Digital Love".into()),
+                disc: Some(1),
+                duration_ms: Some(301_000),
+                ..AudioTags::default()
+            },
+        );
+
+        let plan = f.scan.scan("disk").await.unwrap();
+        let tagged = &plan.audio_tags[&entry("Musique/Daft Punk/Discovery/03 - Digital Love.flac")];
+        assert_eq!(
+            tagged,
+            &AudioTags {
+                title: Some("Digital Love".into()),
+                artist: Some("Daft Punk".into()),
+                album_artist: Some("Daft Punk".into()),
+                album: Some("Discovery".into()),
+                track: Some(3),
+                disc: Some(1),
+                duration_ms: Some(301_000),
+            }
+        );
+        // An untagged file does not stop the scan: its folders speak for it.
+        let untagged = &plan.audio_tags[&entry("Musique/Inconnu/Sans tag/01 - Intro.mp3")];
+        assert_eq!(untagged.album.as_deref(), Some("Sans tag"));
+        assert_eq!(untagged.title.as_deref(), Some("Intro"));
+        // A video is not read.
+        assert_eq!(plan.audio_tags.len(), 2);
+        assert_eq!(f.scan.apply(plan).await.unwrap().added, 3);
+
+        // Stored with their file, for recognition.
+        let file = f
+            .file("Musique/Daft Punk/Discovery/03 - Digital Love.flac")
+            .await;
+        let stored = f.repos.media.audio_tags(&file.id).await.unwrap().unwrap();
+        assert_eq!(stored.duration_ms, Some(301_000));
+        assert_eq!(stored.album.as_deref(), Some("Discovery"));
+        assert!(!f.file("Films/alien.mkv").await.has_audio_tags);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_added_or_modified_audio_files_are_read_again() {
+        let f = fixture().await;
+        f.disk.put("A/B/1.mp3", b"x", 1);
+        f.disk.put("A/B/2.mp3", b"x", 1);
+        f.scan.rescan("disk").await.unwrap();
+        assert_eq!(f.tags.take_reads().len(), 2);
+
+        f.disk.put("A/B/2.mp3", b"xy", 2);
+        f.disk.put("A/B/3.mp3", b"x", 1);
+        let plan = f.scan.scan("disk").await.unwrap();
+        let mut reads = f.tags.take_reads();
+        reads.sort();
+        assert_eq!(reads, [entry("A/B/2.mp3"), entry("A/B/3.mp3")]);
+        assert_eq!(plan.audio_tags.len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_outage_while_reading_tags_writes_nothing() {
+        let f = fixture().await;
+        f.disk.put("A/B/1.mp3", b"x", 1);
+        f.scan.rescan("disk").await.unwrap();
+        let before = f.files().await;
+
+        f.disk.remove("A/B/1.mp3");
+        f.disk.put("A/B/2.mp3", b"x", 1);
+        for error in [
+            SourceError::Unreachable("down".into()),
+            SourceError::CredentialsRefused,
+        ] {
+            f.tags.fail(Some(error.clone()));
+            assert_eq!(
+                f.scan.rescan("disk").await,
+                Err(ScanError::Interrupted(error))
+            );
+            assert_eq!(f.files().await, before);
+            assert_eq!(f.generation().await, 1);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_file_unreadable_on_its_own_keeps_its_folder_tags() {
+        let f = fixture().await;
+        f.disk.put("Artiste/Album/05 - Titre.ogg", b"x", 1);
+        f.tags.fail(Some(SourceError::Io("permission".into())));
+        let plan = f.scan.scan("disk").await.unwrap();
+        let tags = &plan.audio_tags[&entry("Artiste/Album/05 - Titre.ogg")];
+        assert_eq!(
+            tags,
+            &AudioTags::from_path(&entry("Artiste/Album/05 - Titre.ogg"))
+        );
+        assert_eq!(tags.track, Some(5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_file_is_read_again_by_the_next_scan() {
+        let f = fixture().await;
+        f.disk.put("A/B/1.flac", b"x", 1);
+        f.tags.fail(Some(SourceError::Timeout));
+        assert_eq!(f.scan.rescan("disk").await.unwrap().added, 1);
+        assert!(!f.file("A/B/1.flac").await.has_audio_tags);
+
+        f.tags.fail(None);
+        f.tags.take_reads();
+        f.scan.rescan("disk").await.unwrap();
+        assert_eq!(f.tags.take_reads(), [entry("A/B/1.flac")]);
+        assert!(f.file("A/B/1.flac").await.has_audio_tags);
+        // Stored now: the scan after does not read it again.
+        f.scan.rescan("disk").await.unwrap();
+        assert!(f.tags.take_reads().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restored_audio_file_is_read_again() {
+        let f = fixture().await;
+        f.disk.put("A/B/1.flac", b"x", 1);
+        f.scan.rescan("disk").await.unwrap();
+        f.disk.remove("A/B/1.flac");
+        f.scan.rescan("disk").await.unwrap();
+        f.tags.take_reads();
+
+        // Re-tagged while away.
+        f.disk.put("A/B/1.flac", b"xy", 2);
+        let retagged = AudioTags {
+            title: Some("Nouveau titre".into()),
+            ..AudioTags::default()
+        };
+        f.tags.set("A/B/1.flac", retagged);
+        let plan = f.scan.scan("disk").await.unwrap();
+        assert_eq!(f.tags.take_reads(), [entry("A/B/1.flac")]);
+        let tags = &plan.audio_tags[&entry("A/B/1.flac")];
+        assert_eq!(tags.title.as_deref(), Some("Nouveau titre"));
+        assert_eq!(f.scan.apply(plan).await.unwrap().restored, 1);
     }
 
     #[test]
