@@ -17,9 +17,9 @@ use crate::repository::{CONFLICT, NOT_FOUND, conflict, not_found};
 use crate::settings::keyring_app_error;
 use crate::{
     AppError, Clock, CredentialRef, CredentialStore, InvalidSmbField, NewSource,
-    ProviderCredential, SecretError, SecretValue, SettingsView, SmbField, SmbFields, SmbLocation,
-    Source, SourceError, SourceHealth, SourceKind, SourceProviderFactory, SourceRegistry,
-    SourceRepository, SourceUpdate,
+    ProviderCredential, SecretError, SecretValue, SettingsView, SmbFields, SmbLocation, Source,
+    SourceError, SourceHealth, SourceKind, SourceProviderFactory, SourceRegistry, SourceRepository,
+    SourceUpdate,
 };
 
 const NAME_MAX: usize = 100;
@@ -121,9 +121,14 @@ struct Valid {
     name: String,
     kind: SourceKind,
     location: String,
-    /// SMB with a user: a password is required.
-    authenticated: bool,
     smb: Option<SmbLocation>,
+}
+
+impl Valid {
+    /// The SMB location when it logs on with a user, so needs a password.
+    fn account(&self) -> Option<&SmbLocation> {
+        self.smb.as_ref().filter(|l| !l.is_guest())
+    }
 }
 
 fn invalid(field: &str, message: &str, suggestion: &str) -> AppError {
@@ -145,21 +150,22 @@ fn password_to_retype() -> AppError {
     )
 }
 
-/// Whether `stored` (a source's location) and `draft` log on to the same
-/// server with the same account. A stored password is only ever sent there:
-/// editing the host or the user must not hand it to another machine.
-fn same_account(stored: &str, draft: &SmbLocation) -> bool {
-    let eq = |a: &Option<String>, b: &Option<String>| match (a, b) {
-        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-        (None, None) => true,
-        _ => false,
-    };
-    SmbLocation::parse(stored).is_ok_and(|s| {
-        s.host.eq_ignore_ascii_case(&draft.host)
-            && s.port == draft.port
-            && eq(&s.domain, &draft.domain)
-            && eq(&s.user, &draft.user)
-    })
+/// The password stored for `saved`, to log on to `account` with. It only ever
+/// goes to the server and account it was typed for: editing the host or the
+/// user must not hand it to another machine.
+fn stored_credential(
+    saved: Option<&Source>,
+    account: &SmbLocation,
+) -> Result<CredentialRef, AppError> {
+    let key = saved.and_then(stored_ref).ok_or_else(missing_password)?;
+    let same = saved.is_some_and(|s| {
+        s.kind == SourceKind::Smb
+            && SmbLocation::parse(&s.location).is_ok_and(|l| l.same_logon(account))
+    });
+    if !same {
+        return Err(password_to_retype());
+    }
+    Ok(key)
 }
 
 fn read_only(id: &str) -> AppError {
@@ -178,21 +184,7 @@ fn sentence(reason: &str) -> String {
 }
 
 fn smb_error(e: InvalidSmbField) -> AppError {
-    let suggestion = match e.field {
-        SmbField::Host => {
-            "Saisissez le nom ou l'adresse IP du serveur, par exemple nas.local ou 192.168.1.10."
-        }
-        SmbField::Port => {
-            "Un nombre entre 1 et 65535. Laissez vide pour 445, le port SMB standard."
-        }
-        SmbField::Share => {
-            "Saisissez le nom du partage seul, par exemple Media. Un sous-dossier va dans Dossier."
-        }
-        SmbField::Folder => "Séparez les dossiers par /, sans « . » ni « .. ».",
-        SmbField::Domain => "Videz le domaine, ou saisissez aussi un utilisateur.",
-        SmbField::User => "Retirez les caractères spéciaux.",
-    };
-    invalid(e.field.name(), &sentence(e.reason), suggestion)
+    invalid(e.field.name(), e.message, e.suggestion)
 }
 
 fn validate(draft: &SourceDraft) -> Result<Valid, AppError> {
@@ -247,7 +239,6 @@ fn validate(draft: &SourceDraft) -> Result<Valid, AppError> {
         name: name.to_owned(),
         kind,
         location,
-        authenticated: smb.as_ref().is_some_and(|l| !l.is_guest()),
         smb,
     })
 }
@@ -272,17 +263,13 @@ fn keyring_error(e: SecretError) -> AppError {
 fn credential_ref_for(id: &str) -> CredentialRef {
     let safe: String = format!("source:{id}")
         .chars()
-        .map(|c| c.to_ascii_lowercase())
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-') {
-                c
-            } else {
-                '_'
-            }
+        .map(|c| match c.to_ascii_lowercase() {
+            c @ ('a'..='z' | '0'..='9' | ':' | '_' | '-') => c,
+            _ => '_',
         })
         .take(CredentialRef::MAX_LEN)
         .collect();
-    CredentialRef::new(safe).unwrap_or_else(|_| unreachable!("sanitised above, never empty"))
+    CredentialRef::new(safe).expect("sanitised above, never empty")
 }
 
 fn stored_ref(source: &Source) -> Option<CredentialRef> {
@@ -386,10 +373,10 @@ impl SourceService {
         password: Option<SecretValue>,
     ) -> Result<SourceView, AppError> {
         let valid = validate(&draft)?;
-        let password = match (valid.authenticated, typed(password)?) {
-            (true, None) => return Err(missing_password()),
-            (true, password) => password,
-            (false, _) => None,
+        let password = match (valid.account(), typed(password)?) {
+            (None, _) => None,
+            (Some(_), None) => return Err(missing_password()),
+            (Some(_), password) => password,
         };
         // The row first: its id is only taken once the insert succeeds, so two
         // sources added at the same moment never share a keyring entry.
@@ -397,7 +384,7 @@ impl SourceService {
             .insert_new(valid.kind, valid.name, valid.location, password.is_some())
             .await?;
         if let (Some(password), Some(key)) = (password, stored_ref(&source))
-            && let Err(e) = self.store_password(key, password).await
+            && let Err(e) = self.store_password(&key, password).await
         {
             // Nothing is kept without its password (ARCHITECTURE §4).
             if let Err(undo) = self.inner.repo.delete(&source.id).await {
@@ -428,26 +415,14 @@ impl SourceService {
             ));
         }
         let old = stored_ref(&current);
-        let mut written = None;
-        let credential = match (valid.authenticated, typed(password)?) {
-            (true, Some(password)) => {
+        let (credential, written) = match (valid.account(), typed(password)?) {
+            (None, _) => (None, false),
+            (Some(_), Some(password)) => {
                 let key = old.clone().unwrap_or_else(|| credential_ref_for(id));
-                let key = self.store_password(key, password).await?;
-                written = Some(key.clone());
-                Some(key)
+                self.store_password(&key, password).await?;
+                (Some(key), true)
             }
-            (true, None) => {
-                let old = old.clone().ok_or_else(missing_password)?;
-                if !valid
-                    .smb
-                    .as_ref()
-                    .is_some_and(|l| same_account(&current.location, l))
-                {
-                    return Err(password_to_retype());
-                }
-                Some(old)
-            }
-            (false, _) => None,
+            (Some(account), None) => (Some(stored_credential(Some(&current), account)?), false),
         };
         let updated = self
             .inner
@@ -466,8 +441,9 @@ impl SourceService {
             Err(e) => {
                 // An entry this call created, or one whose source is gone, would
                 // never be cleared. A replaced one stays: the source still uses it.
-                if let Some(key) = &written
+                if written
                     && (old.is_none() || e.code == NOT_FOUND)
+                    && let Some(key) = &credential
                 {
                     self.clear_credential(key).await;
                 }
@@ -515,30 +491,18 @@ impl SourceService {
         source_id: Option<&str>,
     ) -> Result<ConnectionTest, AppError> {
         let valid = validate(&draft)?;
-        let credential = if !valid.authenticated {
-            ProviderCredential::None
-        } else if let Some(password) = typed(password)? {
-            ProviderCredential::Typed(password)
-        } else {
-            let saved = match source_id {
-                Some(id) => self.inner.repo.get(id).await?,
-                None => None,
-            };
-            let key = saved
-                .as_ref()
-                .and_then(stored_ref)
-                .ok_or_else(missing_password)?;
-            // Same rule as `update`: the stored password only goes to its own account.
-            let same = saved
-                .as_ref()
-                .zip(valid.smb.as_ref())
-                .is_some_and(|(saved, l)| {
-                    saved.kind == SourceKind::Smb && same_account(&saved.location, l)
-                });
-            if !same {
-                return Err(password_to_retype());
-            }
-            ProviderCredential::Stored(key)
+        let credential = match valid.account() {
+            None => ProviderCredential::None,
+            Some(account) => match typed(password)? {
+                Some(password) => ProviderCredential::Typed(password),
+                None => {
+                    let saved = match source_id {
+                        Some(id) => self.inner.repo.get(id).await?,
+                        None => None,
+                    };
+                    ProviderCredential::Stored(stored_credential(saved.as_ref(), account)?)
+                }
+            },
         };
         let provider = self
             .inner
@@ -546,30 +510,19 @@ impl SourceService {
             .create(&valid.kind, &valid.location, credential)?;
         let deadline = self.deadline();
 
-        let unverified = |reason: String| {
-            ConnectionTest {
-            status: ConnectionStatus::Unverified,
-            message: sentence(&reason),
-            field: None,
-            suggestion: Some(
-                "Vérifiez le réseau et l'adresse. Vous pouvez enregistrer la source : son état sera suivi."
-                    .into(),
-            ),
-        }
-        };
         match timeout(deadline, provider.health()).await {
             Ok(SourceHealth::Online | SourceHealth::Slow) => return Ok(online()),
             // A second full deadline would double the wait for nothing.
-            Err(_) => return Ok(unverified(SourceError::Timeout.to_string())),
+            Err(_) => return Ok(unverified(&SourceError::Timeout)),
             Ok(SourceHealth::Unreachable) => {}
         }
         let first = timeout(deadline, async { provider.enumerate().next().await }).await;
         Ok(match first {
-            Ok(Some(Err(SourceError::CredentialsRefused))) => refused(valid.authenticated),
-            Ok(Some(Err(e))) => unverified(e.to_string()),
+            Ok(Some(Err(SourceError::CredentialsRefused))) => refused(valid.account().is_some()),
+            Ok(Some(Err(e))) => unverified(&e),
             // The probe failed but the listing answered: the source is back.
             Ok(Some(Ok(_)) | None) => online(),
-            Err(_) => unverified(SourceError::Timeout.to_string()),
+            Err(_) => unverified(&SourceError::Timeout),
         })
     }
 
@@ -633,9 +586,8 @@ impl SourceService {
         if let SourceKind::Extension { .. } = source.kind {
             return;
         }
-        let credential = stored_ref(source).map_or(ProviderCredential::None, |key| {
-            ProviderCredential::Stored(key)
-        });
+        let credential =
+            stored_ref(source).map_or(ProviderCredential::None, ProviderCredential::Stored);
         match self
             .inner
             .factory
@@ -651,15 +603,14 @@ impl SourceService {
 
     async fn store_password(
         &self,
-        key: CredentialRef,
+        key: &CredentialRef,
         password: SecretValue,
-    ) -> Result<CredentialRef, AppError> {
+    ) -> Result<(), AppError> {
         self.inner
             .credentials
-            .set(&key, password)
+            .set(key, password)
             .await
-            .map_err(keyring_error)?;
-        Ok(key)
+            .map_err(keyring_error)
     }
 
     /// A stale entry left behind is only an unused keyring item: logged,
@@ -697,6 +648,19 @@ fn online() -> ConnectionTest {
         message: "Connexion réussie.".into(),
         field: None,
         suggestion: None,
+    }
+}
+
+/// No answer: nothing is known about the settings, and saving stays allowed.
+fn unverified(reason: &SourceError) -> ConnectionTest {
+    ConnectionTest {
+        status: ConnectionStatus::Unverified,
+        message: sentence(&reason.to_string()),
+        field: None,
+        suggestion: Some(
+            "Vérifiez le réseau et l'adresse. Vous pouvez enregistrer la source : son état sera suivi."
+                .into(),
+        ),
     }
 }
 

@@ -5,7 +5,7 @@
 //! Pure string handling, in core so `SourceService` can build a location from
 //! the form fields and read it back to fill the edit form.
 
-use std::fmt;
+use std::fmt::{self, Write};
 
 const DEFAULT_PORT: u16 = 445;
 
@@ -70,16 +70,39 @@ pub struct SmbFields<'a> {
     pub user: &'a str,
 }
 
-/// A form field the location cannot be built from, and why.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("{reason}")]
+/// A form field the location cannot be built from: the message to show under
+/// it and how to fix it, written where each check fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidSmbField {
     pub field: SmbField,
-    pub reason: &'static str,
+    pub message: &'static str,
+    pub suggestion: &'static str,
 }
 
-fn bad(field: SmbField, reason: &'static str) -> InvalidSmbField {
-    InvalidSmbField { field, reason }
+fn bad(field: SmbField, message: &'static str, suggestion: &'static str) -> InvalidSmbField {
+    InvalidSmbField {
+        field,
+        message,
+        suggestion,
+    }
+}
+
+const HOST_HINT: &str =
+    "Saisissez le nom ou l'adresse IP du serveur, par exemple nas.local ou 192.168.1.10.";
+const SHARE_HINT: &str =
+    "Saisissez le nom du partage seul, par exemple Media. Un sous-dossier va dans Dossier.";
+
+/// User or domain: optional, free text apart from control characters.
+fn optional_text(value: &str, field: SmbField) -> Result<Option<String>, InvalidSmbField> {
+    let value = value.trim();
+    if value.chars().any(char::is_control) {
+        return Err(bad(
+            field,
+            "Caractère non autorisé.",
+            "Retirez les caractères spéciaux.",
+        ));
+    }
+    Ok((!value.is_empty()).then(|| value.to_owned()))
 }
 
 impl SmbLocation {
@@ -94,62 +117,77 @@ impl SmbLocation {
             .and_then(|h| h.strip_suffix(']'))
             .unwrap_or(host);
         if host.is_empty() {
-            return Err(bad(SmbField::Host, "hôte manquant"));
+            return Err(bad(SmbField::Host, "Hôte manquant.", HOST_HINT));
         }
         // Never decoded by `parse`: anything that changes how the URL splits is refused.
         if host
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || "/\\%@?#;[]".contains(c))
         {
-            return Err(bad(SmbField::Host, "hôte invalide"));
+            return Err(bad(SmbField::Host, "Hôte invalide.", HOST_HINT));
         }
         // Only an IPv6 address may hold `:`; « nas:1445 » would read as one and
         // never resolve.
         if host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err() {
-            return Err(bad(SmbField::Host, "le port se saisit dans le champ Port"));
+            return Err(bad(
+                SmbField::Host,
+                "Le port se saisit dans le champ Port.",
+                "Saisissez l'hôte seul, par exemple nas.local, et le port dans le champ Port.",
+            ));
         }
 
         let port = match f.port.trim() {
             "" => DEFAULT_PORT,
-            p => parse_port(p).ok_or(bad(SmbField::Port, "port invalide"))?,
+            p => parse_port(p).ok_or(bad(
+                SmbField::Port,
+                "Port invalide.",
+                "Un nombre entre 1 et 65535. Laissez vide pour 445, le port SMB standard.",
+            ))?,
         };
 
         let share = f.share.trim();
         if share.is_empty() {
-            return Err(bad(SmbField::Share, "partage manquant"));
+            return Err(bad(SmbField::Share, "Partage manquant.", SHARE_HINT));
         }
         if share.contains(['/', '\\']) {
-            return Err(bad(SmbField::Share, "un seul nom de partage"));
+            return Err(bad(SmbField::Share, "Un seul nom de partage.", SHARE_HINT));
         }
-        let share = component(share.to_owned(), "partage invalide")
-            .map_err(|e| bad(SmbField::Share, e.reason))?;
+        if !is_component(share) {
+            return Err(bad(SmbField::Share, "Partage invalide.", SHARE_HINT));
+        }
 
         let folder = f
             .folder
             .split(['/', '\\'])
             .map(str::trim)
             .filter(|p| !p.is_empty())
-            .map(|p| component(p.to_owned(), "dossier invalide"))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| bad(SmbField::Folder, e.reason))?;
+            .map(|p| {
+                if is_component(p) {
+                    Ok(p.to_owned())
+                } else {
+                    Err(bad(
+                        SmbField::Folder,
+                        "Dossier invalide.",
+                        "Séparez les dossiers par /, sans « . » ni « .. ».",
+                    ))
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
 
-        let text = |value: &str, field: SmbField| -> Result<Option<String>, InvalidSmbField> {
-            let value = value.trim();
-            if value.chars().any(char::is_control) {
-                return Err(bad(field, "caractère non autorisé"));
-            }
-            Ok((!value.is_empty()).then(|| value.to_owned()))
-        };
-        let user = text(f.user, SmbField::User)?;
-        let domain = text(f.domain, SmbField::Domain)?;
+        let user = optional_text(f.user, SmbField::User)?;
+        let domain = optional_text(f.domain, SmbField::Domain)?;
         if domain.is_some() && user.is_none() {
-            return Err(bad(SmbField::Domain, "domaine sans utilisateur"));
+            return Err(bad(
+                SmbField::Domain,
+                "Domaine sans utilisateur.",
+                "Videz le domaine, ou saisissez aussi un utilisateur.",
+            ));
         }
 
         Ok(Self {
             host: host.to_owned(),
             port,
-            share,
+            share: share.to_owned(),
             folder,
             domain,
             user,
@@ -176,7 +214,7 @@ impl SmbLocation {
             url.push_str(&self.host);
         }
         if self.port != DEFAULT_PORT {
-            url.push_str(&format!(":{}", self.port));
+            let _ = write!(url, ":{}", self.port);
         }
         for part in std::iter::once(&self.share).chain(&self.folder) {
             url.push('/');
@@ -234,6 +272,21 @@ impl SmbLocation {
 
     pub fn is_guest(&self) -> bool {
         self.user.is_none()
+    }
+
+    /// Whether both log on to the same server with the same account. Host,
+    /// domain and user names are case-insensitive in SMB.
+    pub fn same_logon(&self, other: &Self) -> bool {
+        fn same(a: &Option<String>, b: &Option<String>) -> bool {
+            match (a, b) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                (a, b) => a.is_none() && b.is_none(),
+            }
+        }
+        self.host.eq_ignore_ascii_case(&other.host)
+            && self.port == other.port
+            && same(&self.domain, &other.domain)
+            && same(&self.user, &other.user)
     }
 
     /// Path inside the share, `\`-separated, for a relative `/` path below the folder.
@@ -298,11 +351,15 @@ fn parse_port(p: &str) -> Option<u16> {
 }
 
 /// A share or folder name: one path component, never `.` or `..`.
+fn is_component(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(['\\', '/', '\0'])
+}
+
 fn component(name: String, reason: &'static str) -> Result<String, InvalidSmbLocation> {
-    if name.is_empty() || name == "." || name == ".." || name.contains(['\\', '/', '\0']) {
-        Err(invalid(reason))
-    } else {
+    if is_component(&name) {
         Ok(name)
+    } else {
+        Err(invalid(reason))
     }
 }
 
@@ -322,7 +379,7 @@ fn encode(s: &str) -> String {
         if b.is_ascii_alphanumeric() || b"-._~!$&'()*+,=".contains(&b) {
             out.push(char::from(b));
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            let _ = write!(out, "%{b:02X}");
         }
     }
     out
