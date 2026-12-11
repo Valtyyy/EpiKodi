@@ -27,6 +27,7 @@ export function createTauriApiClient(): TvApiClient {
     updateSettings: (patch) => call("update_settings", { patch }),
     setSecret: (key, value) => call("set_secret", { key, value }),
     clearSecret: (key) => call("clear_secret", { key }),
+    getSourceHealth: () => call("get_source_health"),
     onUiEvent: (listener) => {
       // Rejects outside Tauri (`pnpm dev` in a browser): no backend, so no events.
       const unlisten = listen<UiEvent>(UI_EVENT, (e) => listener(e.payload)).catch(() => undefined);

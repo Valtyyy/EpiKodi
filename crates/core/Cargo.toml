@@ -10,7 +10,7 @@ ext-protocol = { path = "../ext-protocol" }
 serde.workspace = true
 serde_json.workspace = true
 async-trait.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 thiserror.workspace = true
 futures-util.workspace = true
 ts-rs = { workspace = true, optional = true }
@@ -18,7 +18,7 @@ ts-rs = { workspace = true, optional = true }
 [dev-dependencies]
 # Enables `testing` for this crate's integration tests in `tests/`.
 om-core = { path = ".", features = ["testing"] }
-tokio = { workspace = true, features = ["rt", "macros", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "time", "test-util"] }
 
 [features]
 ts = ["dep:ts-rs"]

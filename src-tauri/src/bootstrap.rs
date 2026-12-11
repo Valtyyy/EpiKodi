@@ -3,12 +3,14 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use infra::{KeyringSecretStore, ProcessEnvironment, SystemClock};
+use infra::{KeyringSecretStore, LocalFolderProvider, ProcessEnvironment, SystemClock};
 use om_core::{
-    AppError, Clock, Environment, EventBus, InputService, PingService, Repositories, SecretStore,
-    SettingWarning, SettingsService, UiBridge,
+    AppError, Clock, Environment, EventBus, HealthPolicy, InputService, PingService, Repositories,
+    SecretStore, SettingWarning, SettingsService, SourceKind, SourceRegistry, SourceRepository,
+    UiBridge,
 };
 use tauri::Manager;
+use tokio::sync::Semaphore;
 
 use crate::ui_bridge::TauriUiBridge;
 
@@ -18,6 +20,7 @@ pub struct Services {
     pub input: InputService,
     pub ping: PingService,
     pub settings: SettingsService,
+    pub sources: SourceRegistry,
 }
 
 /// `build` with the Tauri implementation of `UiBridge`, so `lib.rs` never picks a port
@@ -77,11 +80,45 @@ async fn assemble(
     warnings: Vec<SettingWarning>,
 ) -> Services {
     let events = EventBus::new();
+    let settings =
+        SettingsService::load_with_warnings(repos.settings, env, secrets, warnings).await;
+    let sources = SourceRegistry::new(
+        settings.view(),
+        events.clone(),
+        ui.clone(),
+        HealthPolicy::default(),
+    );
+    // Shared by every local walk (and later the audio tags): bounded by the
+    // scan parallelism read at startup.
+    let walk_permits = Arc::new(Semaphore::new(
+        settings.view().current().scan_parallelism as usize,
+    ));
+    register_local_sources(&sources, repos.sources.as_ref(), &walk_permits).await;
     Services {
         input: InputService::new(ui),
         ping: PingService::new(Arc::new(SystemClock), events.clone()),
-        settings: SettingsService::load_with_warnings(repos.settings, env, secrets, warnings).await,
+        settings,
+        sources,
         events,
+    }
+}
+
+/// Registers a provider for every stored local folder. SMB (#39) and
+/// extension sources register theirs when those providers exist. An
+/// unreadable source table leaves the registry empty: the app still starts.
+async fn register_local_sources(
+    registry: &SourceRegistry,
+    repo: &dyn SourceRepository,
+    walk_permits: &Arc<Semaphore>,
+) {
+    match repo.list().await {
+        Ok(stored) => {
+            for source in stored.into_iter().filter(|s| s.kind == SourceKind::Local) {
+                let provider = LocalFolderProvider::new(source.location, Arc::clone(walk_permits));
+                registry.register(source.id, Arc::new(provider));
+            }
+        }
+        Err(e) => eprintln!("cannot load sources: {}", e.message),
     }
 }
 
@@ -93,12 +130,14 @@ pub fn register<R: tauri::Runtime>(app: &impl Manager<R>, services: Services) {
         input,
         ping,
         settings,
+        sources,
     } = services;
 
     app.manage(events);
     app.manage(input);
     app.manage(ping);
     app.manage(settings);
+    app.manage(sources);
 }
 
 #[cfg(test)]
@@ -129,6 +168,35 @@ mod tests {
             app.try_state::<SettingsService>().is_some(),
             "SettingsService"
         );
+        assert!(
+            app.try_state::<SourceRegistry>().is_some(),
+            "SourceRegistry"
+        );
+    }
+
+    #[tokio::test]
+    async fn stored_local_sources_are_registered() {
+        let repos = MemoryRepositories::new(Arc::new(ManualClock::new(0))).repositories();
+        repos
+            .sources
+            .insert(om_core::NewSource {
+                id: "films".into(),
+                kind: SourceKind::Local,
+                name: "Films".into(),
+                location: "/media/films".into(),
+                credential_ref: None,
+            })
+            .await
+            .unwrap();
+        let services = assemble(
+            repos,
+            Arc::new(MemoryEnvironment::default()),
+            Arc::new(MemorySecretStore::default()),
+            Arc::new(RecordingUiBridge::default()),
+            Vec::new(),
+        )
+        .await;
+        assert!(services.sources.provider("films").is_some());
     }
 }
 

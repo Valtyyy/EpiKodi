@@ -6,6 +6,7 @@ import type {
   SettingEntry,
   SettingValue,
   SettingsSnapshot,
+  SourceStatus,
   UiEvent,
 } from "../index";
 import type { TvApiClient } from "./client";
@@ -52,8 +53,9 @@ function validate(entry: SettingEntry, value: SettingValue): AppError | null {
  * env locks, write-only secrets) closely enough for component tests. Secret values are kept in a private
  * map for inspection by tests only and are never part of any returned object.
  */
-export function createFakeApiClient(initial: SettingsSnapshot) {
+export function createFakeApiClient(initial: SettingsSnapshot, sources: SourceStatus[] = []) {
   const snapshot: SettingsSnapshot = structuredClone(initial);
+  const sourceHealth: SourceStatus[] = structuredClone(sources);
   const secretValues = new Map<SecretKey, string>();
   const uiListeners = new Set<(event: UiEvent) => void>();
   const inputs: InputAction[] = [];
@@ -77,7 +79,8 @@ export function createFakeApiClient(initial: SettingsSnapshot) {
     _secretValue(key: SecretKey): string | undefined;
     /** Actions received by `sendInput`, oldest first. */
     _inputs(): InputAction[];
-    /** Plays the backend's part: sends an event as `UiBridge` would. */
+    /** Plays the backend's part: sends an event as `UiBridge` would (a `source_health`
+     * event also updates what `getSourceHealth` returns, like the registry). */
     _emitUiEvent(event: UiEvent): void;
   } = {
     sendInput: async (action) => {
@@ -123,13 +126,22 @@ export function createFakeApiClient(initial: SettingsSnapshot) {
       secretValues.delete(key);
       return setStatus(key, { configured: false, source: "none", state: "ok", message: undefined });
     },
+    getSourceHealth: async () => structuredClone(sourceHealth),
     onUiEvent: (listener) => {
       uiListeners.add(listener);
       return () => uiListeners.delete(listener);
     },
     _secretValue: (key) => secretValues.get(key),
     _inputs: () => [...inputs],
-    _emitUiEvent: (event) => uiListeners.forEach((l) => l(event)),
+    _emitUiEvent: (event) => {
+      if (event.type === "source_health") {
+        const status = { source_id: event.source_id, health: event.health };
+        const i = sourceHealth.findIndex((s) => s.source_id === event.source_id);
+        if (i >= 0) sourceHealth[i] = status;
+        else sourceHealth.push(status);
+      }
+      uiListeners.forEach((l) => l(event));
+    },
   };
   return client;
 }

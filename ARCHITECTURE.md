@@ -291,7 +291,9 @@ pub enum PlaybackLocator {
 
 **Santé d'une source.** Un moniteur de fond maintient `Online | Slow | Unreachable`. Chaque appel distant a un délai maximal. Après plusieurs échecs, le coupe-circuit rend la source `Unreachable` immédiatement, sans nouvelle attente. L'état est diffusé à l'interface, qui l'affiche en clair et grise les médias concernés. Les données de la médiathèque viennent toujours de SQLite (C6).
 
-**Identifiants SMB.** `sources.credential_ref` ne contient qu'une référence vers le Secret Service, lue par le port `CredentialStore`. Le trousseau ne contient que le mot de passe ; `location` porte le reste : `smb://[domaine;]utilisateur@hôte[:port]/partage[/dossier…]`. Si aucun trousseau n'est disponible, l'ajout d'une source authentifiée échoue avec un message explicite plutôt que de stocker le mot de passe en clair. Un partage invité reste possible (pas d'utilisateur dans `location`). Des identifiants refusés remontent `SourceError::CredentialsRefused`, distinct d'une panne ([ADR-0010](docs/adr/0010-identifiants-des-sources.md)).
+Le `SourceRegistry` (`crates/core/src/source_registry.rs`) porte ces règles. Le scan et la lecture reçoivent une poignée qui enveloppe le provider inscrit : chaque appel est borné par `network.timeout_ms`, et les erreurs propres à un fichier ne comptent pas. Les seuils par défaut viennent d'[ADR-0004](docs/adr/0004-client-smb-et-passerelle.md) : ouverture après 3 échecs réseau ou 2 timeouts consécutifs, sonde toutes les 15 s, `Slow` au-delà d'une latence médiane de 1 s et retour à `Online` sous 500 ms. Un changement d'état est publié sur l'`EventBus` (`AppEvent::SourceHealthChanged`) et envoyé à l'interface (`UiEvent::SourceHealth`). L'état initial s'obtient par la commande `get_source_health`.
+
+**Identifiants SMB.** `sources.credential_ref` ne contient qu'une référence vers le Secret Service. Si aucun trousseau n'est disponible, l'ajout d'une source authentifiée échoue avec un message explicite plutôt que de stocker le mot de passe en clair. Un partage invité reste possible.
 
 ### Algorithme de scan
 
