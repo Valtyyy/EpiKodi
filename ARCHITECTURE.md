@@ -247,6 +247,7 @@ Hexagones : ports. `SourceRegistry` découple la médiathèque des extensions : 
 | `MetadataProvider` | TMDB, MusicBrainz + Cover Art Archive | Réponses enregistrées |
 | `ArtworkStore` | Fichiers dans le répertoire de données | En mémoire |
 | `SecretStore` | Secret Service (`keyring`) | En mémoire |
+| `CredentialStore` | Secret Service (`keyring`), entrée `source:<credential_ref>` ([ADR-0010](docs/adr/0010-identifiants-des-sources.md)) | En mémoire |
 | `PlayerEngine` | libmpv | Moteur scripté, émet des événements à la demande |
 | `ExtensionRuntime` | Processus `ext-host` | Hôte en mémoire |
 | `UiBridge` | `AppHandle::emit` | Enregistreur |
@@ -991,6 +992,7 @@ Le suivi 1 tombe maintenant : le test vidéo et le test SMB sont à lancer immé
 | 007 | Widgets déclaratifs |
 | [008](docs/adr/0008-configuration-a-chaud-et-invariants.md) | Configuration à chaud, secrets en écriture seule, invariants non configurables |
 | [009](docs/adr/0009-persistance-dans-om-repo.md) | Persistance SQLite dans la crate `om-repo`, faux et suite de contrat communs |
+| [010](docs/adr/0010-identifiants-des-sources.md) | Identifiants des sources : port `CredentialStore` séparé de `SecretStore` |
 
 ## 15. Écarts avec le scaffold actuel
 

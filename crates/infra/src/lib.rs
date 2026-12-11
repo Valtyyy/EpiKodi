@@ -4,8 +4,10 @@ mod clock;
 mod environment;
 mod local_source;
 mod secret_store;
+mod smb_source;
 
 pub use clock::SystemClock;
 pub use environment::ProcessEnvironment;
 pub use local_source::LocalFolderProvider;
 pub use secret_store::KeyringSecretStore;
+pub use smb_source::{InvalidSmbLocation, SmbLocation, SmbSourceProvider};

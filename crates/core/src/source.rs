@@ -87,6 +87,11 @@ pub enum SourceError {
     /// by the circuit breaker (ADR-004).
     #[error("délai dépassé")]
     Timeout,
+    /// The server refused the stored credentials (wrong password, guest on an
+    /// authenticated share). Not an outage: the circuit breaker does not count
+    /// it, the user must fix the source (ADR-004 rule 2).
+    #[error("identifiants refusés")]
+    CredentialsRefused,
     #[error("fichier introuvable : {0}")]
     NotFound(EntryRef),
     #[error("chemin invalide : {0:?}")]
