@@ -1,6 +1,7 @@
 //! Domain services, ports and events. No Tauri, GTK, libmpv or network dependency.
 
 pub mod clock;
+pub mod credentials;
 pub mod error;
 pub mod events;
 pub mod input;
@@ -15,6 +16,7 @@ pub mod testing;
 pub mod ui;
 
 pub use clock::Clock;
+pub use credentials::{CredentialRef, CredentialStore, InvalidCredentialRef};
 pub use error::AppError;
 pub use events::{AppEvent, EventBus};
 pub use input::{InputAction, InputService};

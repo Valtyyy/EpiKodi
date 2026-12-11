@@ -14,9 +14,9 @@ use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream};
 
 use crate::{
-    AppError, Clock, EntryRef, Environment, PlaybackLocator, SecretError, SecretKey, SecretStore,
-    SecretValue, SettingsRepository, SourceEntry, SourceError, SourceHealth, SourceProvider,
-    UiBridge, UiEvent,
+    AppError, Clock, CredentialRef, CredentialStore, EntryRef, Environment, PlaybackLocator,
+    SecretError, SecretKey, SecretStore, SecretValue, SettingsRepository, SourceEntry, SourceError,
+    SourceHealth, SourceProvider, UiBridge, UiEvent,
 };
 
 /// Clock that only moves when told to.
@@ -176,6 +176,83 @@ impl SecretStore for MemorySecretStore {
             .lock()
             .unwrap()
             .get(&key)
+            .cloned()
+            .map(SecretValue::new))
+    }
+}
+
+/// In-memory `CredentialStore`, same programmable failures as `MemorySecretStore`.
+#[derive(Default)]
+pub struct MemoryCredentialStore {
+    values: Mutex<BTreeMap<CredentialRef, String>>,
+    locked: AtomicBool,
+    unavailable: AtomicBool,
+    calls: AtomicU64,
+}
+
+impl MemoryCredentialStore {
+    pub fn with(entries: &[(&str, &str)]) -> Self {
+        let store = Self::default();
+        for (key, value) in entries {
+            let key = CredentialRef::new(*key).expect("valid test ref");
+            store.values.lock().unwrap().insert(key, (*value).into());
+        }
+        store
+    }
+
+    pub fn set_locked(&self, locked: bool) {
+        self.locked.store(locked, Ordering::SeqCst);
+    }
+
+    pub fn set_unavailable(&self, unavailable: bool) {
+        self.unavailable.store(unavailable, Ordering::SeqCst);
+    }
+
+    /// Number of port calls received, to assert the keyring was not touched.
+    pub fn calls(&self) -> u64 {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    pub fn stored(&self, key: &CredentialRef) -> Option<String> {
+        self.values.lock().unwrap().get(key).cloned()
+    }
+
+    fn enter(&self) -> Result<(), SecretError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.unavailable.load(Ordering::SeqCst) {
+            return Err(SecretError::Unavailable("service absent".into()));
+        }
+        if self.locked.load(Ordering::SeqCst) {
+            return Err(SecretError::Locked);
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl CredentialStore for MemoryCredentialStore {
+    async fn set(&self, key: &CredentialRef, value: SecretValue) -> Result<(), SecretError> {
+        self.enter()?;
+        self.values
+            .lock()
+            .unwrap()
+            .insert(key.clone(), value.expose().to_owned());
+        Ok(())
+    }
+
+    async fn clear(&self, key: &CredentialRef) -> Result<(), SecretError> {
+        self.enter()?;
+        self.values.lock().unwrap().remove(key);
+        Ok(())
+    }
+
+    async fn get(&self, key: &CredentialRef) -> Result<Option<SecretValue>, SecretError> {
+        self.enter()?;
+        Ok(self
+            .values
+            .lock()
+            .unwrap()
+            .get(key)
             .cloned()
             .map(SecretValue::new))
     }
