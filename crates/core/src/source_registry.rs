@@ -93,7 +93,10 @@ impl Outcome {
         match error {
             SourceError::Unreachable(_) => Self::NetworkFailure,
             SourceError::Timeout => Self::Timeout,
-            SourceError::NotFound(_)
+            // The share answered and refused us: not an outage, the user must
+            // fix the source (ADR-004 rule 2).
+            SourceError::CredentialsRefused
+            | SourceError::NotFound(_)
             | SourceError::InvalidEntry(_)
             | SourceError::Unsupported(_)
             | SourceError::Unlisted(_)
@@ -685,6 +688,7 @@ mod tests {
         for error in [
             SourceError::NotFound(entry()),
             SourceError::Io("permission refusée".into()),
+            SourceError::CredentialsRefused,
         ] {
             scripted.fail_with(Some(error));
             for _ in 0..5 {
