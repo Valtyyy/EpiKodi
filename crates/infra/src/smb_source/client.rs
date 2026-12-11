@@ -20,10 +20,12 @@ use super::client_port::{
     DirItem, DirStream, SmbAuth, SmbConnector, SmbFailure, SmbFile, SmbShare,
 };
 use super::location::SmbLocation;
-use super::{CLOSE_DEADLINE, DEADLINE};
 
 /// Items buffered between the listing task and the provider.
 const LIST_CHANNEL: usize = 128;
+/// The crate's bound on a request in flight (ADR-004 rule 1). It does not
+/// bound the connection itself: the provider's deadline does.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct SmbCrateConnector;
 
@@ -36,10 +38,9 @@ impl SmbConnector for SmbCrateConnector {
     ) -> Result<Arc<dyn SmbShare>, SmbFailure> {
         let mut connection = ConnectionConfig {
             port: Some(location.port),
-            // Bounds requests in flight; the connection itself is bounded by the caller.
-            timeout: Some(DEADLINE),
+            timeout: Some(REQUEST_TIMEOUT),
             encryption_mode: EncryptionMode::Allowed,
-            allow_unsigned_guest_access: auth.guest,
+            allow_unsigned_guest_access: location.is_guest(),
             ..Default::default()
         };
         connection.auth_methods.kerberos = false;
@@ -92,30 +93,26 @@ impl SmbShare for CrateShare {
             _ => return Err(SmbFailure::NotFound),
         };
         // The query stream borrows the handle: a task owns both and forwards
-        // items. It stops when the receiver is dropped, then closes the handle.
+        // items. It stops when the receiver is dropped; dropping the handle
+        // then closes it in the background (the crate's `Drop`).
         let (tx, rx) = mpsc::channel(LIST_CHANNEL);
         tokio::spawn(async move {
-            match Directory::query::<FileDirectoryInformation>(&dir, "*").await {
+            let mut items = match Directory::query::<FileDirectoryInformation>(&dir, "*").await {
+                Ok(items) => items,
                 Err(e) => {
                     let _ = tx.send(Err(classify(e))).await;
+                    return;
                 }
-                Ok(mut items) => {
-                    while let Some(item) = items.next().await {
-                        let item = match item {
-                            Ok(info) => match dir_item(info) {
-                                Some(item) => Ok(item),
-                                None => continue,
-                            },
-                            Err(e) => Err(classify(e)),
-                        };
-                        let failed = item.is_err();
-                        if tx.send(item).await.is_err() || failed {
-                            break;
-                        }
-                    }
+            };
+            while let Some(item) = items.next().await {
+                let Some(item) = item.map(dir_item).map_err(classify).transpose() else {
+                    continue;
+                };
+                let failed = item.is_err();
+                if tx.send(item).await.is_err() || failed {
+                    break;
                 }
             }
-            let _ = tokio::time::timeout(CLOSE_DEADLINE, dir.close()).await;
         });
         Ok(stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|i| (i, rx)) }).boxed())
     }
@@ -151,10 +148,6 @@ impl SmbFile for CrateFile {
 
     async fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, SmbFailure> {
         self.file.read_at(buf, offset).await.map_err(classify)
-    }
-
-    async fn close(&self) {
-        let _ = self.file.close().await;
     }
 }
 
@@ -205,9 +198,9 @@ fn classify(e: smb::Error) -> SmbFailure {
         }
         // Errors seen on a stopped, paused or restarted server (spike 2.3 §3).
         // `IoError` also wraps every read failure as text: treated as fatal.
+        E::OperationTimeout(..) => SmbFailure::Timeout,
         E::ConnectionStopped
         | E::TransportError(_)
-        | E::OperationTimeout(..)
         | E::MessageProcessingError(_)
         | E::IoError(_)
         | E::Cancelled(_)

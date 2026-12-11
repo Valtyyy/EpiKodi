@@ -1,7 +1,7 @@
 //! Guardrails of ADR-004 against a fake client with programmable failures.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -146,14 +146,14 @@ struct FakeConnector(Arc<Fake>);
 impl SmbConnector for FakeConnector {
     async fn connect(
         &self,
-        _location: &SmbLocation,
+        location: &SmbLocation,
         auth: &SmbAuth,
     ) -> Result<Arc<dyn SmbShare>, SmbFailure> {
         let fake = &self.0;
         fake.connects.fetch_add(1, Ordering::SeqCst);
         fake.auths.lock().unwrap().push((
             auth.user.clone(),
-            auth.guest,
+            location.is_guest(),
             auth.password.expose().to_owned(),
         ));
         fake.delay().await;
@@ -161,7 +161,7 @@ impl SmbConnector for FakeConnector {
         mode.apply().await?;
         let expected = fake.password.lock().unwrap().clone();
         if let Some(expected) = expected
-            && (auth.guest || auth.password.expose() != expected)
+            && (location.is_guest() || auth.password.expose() != expected)
         {
             return Err(SmbFailure::Auth);
         }
@@ -172,6 +172,7 @@ impl SmbConnector for FakeConnector {
     }
 }
 
+#[derive(Clone)]
 struct FakeShare {
     fake: Arc<Fake>,
     epoch: usize,
@@ -215,12 +216,8 @@ impl SmbShare for FakeShare {
             .cloned()
             .ok_or(SmbFailure::NotFound)?;
         Ok(Arc::new(FakeFile {
-            share: FakeShare {
-                fake: self.fake.clone(),
-                epoch: self.epoch,
-            },
+            share: self.clone(),
             data,
-            closed: AtomicBool::new(false),
         }))
     }
 
@@ -232,7 +229,6 @@ impl SmbShare for FakeShare {
 struct FakeFile {
     share: FakeShare,
     data: Vec<u8>,
-    closed: AtomicBool,
 }
 
 #[async_trait]
@@ -244,19 +240,12 @@ impl SmbFile for FakeFile {
     async fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, SmbFailure> {
         self.share.fake.delay().await;
         self.share.alive()?;
-        if self.closed.load(Ordering::SeqCst) {
-            return Err(SmbFailure::Other("Resource is already closed".into()));
-        }
         let mode = self.share.fake.read.lock().unwrap().clone();
         mode.apply().await?;
         let start = (offset as usize).min(self.data.len());
         let n = buf.len().min(self.data.len() - start);
         buf[..n].copy_from_slice(&self.data[start..start + n]);
         Ok(n)
-    }
-
-    async fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
     }
 }
 
@@ -278,22 +267,30 @@ fn library() -> Arc<Fake> {
     fake
 }
 
-fn guest(fake: &Arc<Fake>) -> SmbSourceProvider {
+fn provider(
+    fake: &Arc<Fake>,
+    location: &str,
+    credential: Option<&str>,
+    store: Arc<MemoryCredentialStore>,
+) -> SmbSourceProvider {
     SmbSourceProvider::with_connector(
-        SmbLocation::parse("smb://nas/public").unwrap(),
-        None,
-        Arc::new(MemoryCredentialStore::default()),
+        SmbLocation::parse(location).unwrap(),
+        credential.map(|c| CredentialRef::new(c).unwrap()),
+        store,
         Arc::new(FakeConnector(fake.clone())),
     )
 }
 
+fn guest_at(fake: &Arc<Fake>, location: &str) -> SmbSourceProvider {
+    provider(fake, location, None, Default::default())
+}
+
+fn guest(fake: &Arc<Fake>) -> SmbSourceProvider {
+    guest_at(fake, "smb://nas/public")
+}
+
 fn authenticated(fake: &Arc<Fake>, store: Arc<MemoryCredentialStore>) -> SmbSourceProvider {
-    SmbSourceProvider::with_connector(
-        SmbLocation::parse("smb://WORK;bob@nas/secure").unwrap(),
-        Some(CredentialRef::new("smb:nas").unwrap()),
-        store,
-        Arc::new(FakeConnector(fake.clone())),
-    )
+    provider(fake, "smb://WORK;bob@nas/secure", Some("smb:nas"), store)
 }
 
 fn entry(path: &str) -> EntryRef {
@@ -341,12 +338,7 @@ async fn lists_every_file_with_size_and_date() {
 #[tokio::test(start_paused = true)]
 async fn lists_below_the_configured_folder() {
     let fake = library();
-    let p = SmbSourceProvider::with_connector(
-        SmbLocation::parse("smb://nas/public/Films").unwrap(),
-        None,
-        Arc::new(MemoryCredentialStore::default()),
-        Arc::new(FakeConnector(fake.clone())),
-    );
+    let p = guest_at(&fake, "smb://nas/public/Films");
     let items = listing(&p).await;
     assert_eq!(
         paths(&items),
@@ -415,12 +407,7 @@ async fn network_failure_mid_walk_ends_with_an_error_never_silently() {
 #[tokio::test(start_paused = true)]
 async fn missing_root_is_an_outage_not_an_empty_share() {
     let fake = Arc::new(Fake::default());
-    let p = SmbSourceProvider::with_connector(
-        SmbLocation::parse("smb://nas/public/Gone").unwrap(),
-        None,
-        Arc::new(MemoryCredentialStore::default()),
-        Arc::new(FakeConnector(fake)),
-    );
+    let p = guest_at(&fake, "smb://nas/public/Gone");
     let items = listing(&p).await;
     assert!(
         matches!(&items[..], [Err(SourceError::Unreachable(_))]),
@@ -563,12 +550,7 @@ async fn missing_password_or_locked_keyring_never_logs_on() {
     assert!(matches!(&items[..], [Err(SourceError::Unreachable(m))] if m.contains("Trousseau")));
     assert_eq!(fake.connects(), 0, "no logon attempt without the password");
 
-    let no_ref = SmbSourceProvider::with_connector(
-        SmbLocation::parse("smb://bob@nas/secure").unwrap(),
-        None,
-        Arc::new(MemoryCredentialStore::default()),
-        Arc::new(FakeConnector(fake.clone())),
-    );
+    let no_ref = provider(&fake, "smb://bob@nas/secure", None, Default::default());
     assert_eq!(
         listing(&no_ref).await,
         [Err(SourceError::CredentialsRefused)]

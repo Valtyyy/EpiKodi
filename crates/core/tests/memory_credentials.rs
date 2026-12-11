@@ -32,5 +32,5 @@ async fn locked_and_unavailable_keyring_fail_explicitly() {
         store.set(&key("smb:nas"), SecretValue::new("x")).await,
         Err(SecretError::Unavailable(_))
     ));
-    assert_eq!(store.stored(&key("smb:nas")).as_deref(), Some("secret"));
+    assert_eq!(store.stored(key("smb:nas")).as_deref(), Some("secret"));
 }

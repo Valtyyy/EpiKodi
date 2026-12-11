@@ -11,17 +11,16 @@ use om_core::SecretValue;
 
 use super::location::SmbLocation;
 
-/// What `share_connect` receives.
-#[derive(Debug, Clone)]
+/// What `share_connect` receives. Guest access is `SmbLocation::is_guest`.
+#[derive(Debug)]
 pub(crate) struct SmbAuth {
     /// `user`, `DOMAIN\user`, or the literal `/GUEST` (ADR-004 rule 4).
     pub user: String,
     pub password: SecretValue,
-    pub guest: bool,
 }
 
 /// One listed item, names as sent by the server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct DirItem {
     /// `None`: not valid UTF-16, cannot become an `EntryRef`.
     pub name: Option<String>,
@@ -37,6 +36,9 @@ pub(crate) struct DirItem {
 pub(crate) enum SmbFailure {
     /// The connection is dead or unusable: the client is thrown away.
     Network(String),
+    /// The crate's own request timeout. Reported like the caller's deadline,
+    /// whichever fires first, so the circuit breaker counts it the same way.
+    Timeout,
     /// `Logon Failure`: not an outage (ADR-004 rule 2).
     Auth,
     /// `Access Denied`.
@@ -54,7 +56,10 @@ impl SmbFailure {
     /// `Auth` mid-session (expired session, changed password) also forces a
     /// new logon, which re-reads the keyring.
     pub fn poisons_client(&self) -> bool {
-        matches!(self, Self::Network(_) | Self::Other(_) | Self::Auth)
+        matches!(
+            self,
+            Self::Network(_) | Self::Timeout | Self::Other(_) | Self::Auth
+        )
     }
 }
 
@@ -70,6 +75,7 @@ pub(crate) trait SmbConnector: Send + Sync {
 }
 
 /// A connected share. `path` is `\`-separated, relative to the share root.
+/// Open files and folders close themselves when dropped.
 #[async_trait]
 pub(crate) trait SmbShare: Send + Sync {
     /// Opens a folder and streams its items (without `.` and `..`).
@@ -83,5 +89,4 @@ pub(crate) trait SmbShare: Send + Sync {
 pub(crate) trait SmbFile: Send + Sync {
     fn len(&self) -> u64;
     async fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, SmbFailure>;
-    async fn close(&self);
 }

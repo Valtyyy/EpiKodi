@@ -45,6 +45,10 @@ async fn files(p: &SmbSourceProvider) -> Vec<SourceEntry> {
         .await
 }
 
+async fn all_items(p: &SmbSourceProvider) -> Vec<Result<SourceEntry, SourceError>> {
+    p.enumerate().collect().await
+}
+
 fn names(entries: &[SourceEntry]) -> BTreeSet<String> {
     entries.iter().map(|e| e.entry.to_string()).collect()
 }
@@ -97,11 +101,11 @@ async fn reads_a_file_through_the_gateway_contract() {
 #[ignore = "needs the Samba server of spike 2.3"]
 async fn wrong_password_and_guest_on_secure_are_refused_credentials() {
     let wrong = provider(&format!("smb://tester@{}/secure", server()), Some("wrong"));
-    let items: Vec<_> = wrong.enumerate().collect().await;
+    let items = all_items(&wrong).await;
     assert_eq!(items, [Err(SourceError::CredentialsRefused)]);
 
     let guest = provider(&format!("smb://{}/secure", server()), None);
-    let items: Vec<_> = guest.enumerate().collect().await;
+    let items = all_items(&guest).await;
     assert_eq!(items, [Err(SourceError::CredentialsRefused)]);
 }
 
@@ -109,7 +113,7 @@ async fn wrong_password_and_guest_on_secure_are_refused_credentials() {
 #[ignore = "needs the Samba server of spike 2.3"]
 async fn unknown_share_is_an_outage() {
     let p = provider(&format!("smb://{}/nope", server()), None);
-    let items: Vec<_> = p.enumerate().collect().await;
+    let items = all_items(&p).await;
     assert!(
         matches!(&items[..], [Err(SourceError::Unreachable(_))]),
         "{items:?}"

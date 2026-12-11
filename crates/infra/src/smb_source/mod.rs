@@ -14,28 +14,25 @@ mod tests;
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
-use futures_util::stream::{self, BoxStream, FuturesUnordered};
+use futures_util::stream::{self, BoxStream};
 use om_core::{
     CredentialRef, CredentialStore, EntryRef, PlaybackLocator, SecretError, SecretValue,
     SourceEntry, SourceError, SourceHealth, SourceProvider,
 };
-use tokio::task::{JoinError, JoinHandle};
+use tokio::task::JoinSet;
 
 use client_port::{DirItem, SmbAuth, SmbConnector, SmbFailure, SmbFile, SmbShare};
 pub use location::{InvalidSmbLocation, SmbLocation};
 
-/// Every remote call: connect and logon, open, one listing batch, one read (ADR-004 rule 1).
-pub(crate) const DEADLINE: Duration = Duration::from_secs(5);
-/// `close()` blocks 10 s on a frozen server (spike 2.3 §3.3): bounded and detached.
-pub(crate) const CLOSE_DEADLINE: Duration = Duration::from_secs(2);
+/// Every remote call: connect and logon, open, each listed item, one read (ADR-004 rule 1).
+const DEADLINE: Duration = Duration::from_secs(5);
+/// Logging off blocks 10 s on a frozen server (spike 2.3 §3.3): bounded and detached.
+const CLOSE_DEADLINE: Duration = Duration::from_secs(2);
 /// Folders listed at once during a scan (ADR-004 rule 3).
 const PARALLEL_LISTINGS: usize = 4;
 /// Largest single read: the gateway asks for 1 MiB blocks (ADR-004 rule 3),
@@ -56,45 +53,42 @@ struct Inner {
     credential: Option<CredentialRef>,
     credentials: Arc<dyn CredentialStore>,
     connector: Arc<dyn SmbConnector>,
-    slot: Mutex<Option<Session>>,
+    slot: Mutex<Option<Arc<Session>>>,
     /// One logon at a time for this source only.
     connecting: tokio::sync::Mutex<()>,
-    generation: AtomicU64,
-    files: Mutex<VecDeque<OpenFile>>,
     /// Password the server last refused. Not retried until the keyring holds
     /// another one: each failed logon counts toward the account lockout of a
     /// Windows domain, and the health monitor probes on its own.
     refused: Mutex<Option<SecretValue>>,
 }
 
-#[derive(Clone)]
+/// A logged-on client and the files it opened: both go when it is discarded.
 struct Session {
     share: Arc<dyn SmbShare>,
-    generation: u64,
+    /// Most recently used first. A handle evicted here stays valid for a read
+    /// still holding it, and closes itself when the last holder drops it.
+    files: Mutex<VecDeque<(EntryRef, Arc<dyn SmbFile>)>>,
 }
 
-struct OpenFile {
-    entry: EntryRef,
-    generation: u64,
-    file: Arc<Handle>,
-}
-
-/// An open file, closed (bounded, detached) when its last user drops it: a
-/// handle evicted from the cache stays valid for a read still using it.
-struct Handle(Option<Arc<dyn SmbFile>>);
-
-impl Handle {
-    fn file(&self) -> &dyn SmbFile {
-        // Only `drop` takes the file out.
-        self.0.as_deref().expect("file present until drop")
+impl Session {
+    fn cached(&self, entry: &EntryRef) -> Option<Arc<dyn SmbFile>> {
+        let mut files = lock(&self.files);
+        let at = files.iter().position(|(e, _)| e == entry)?;
+        let hit = files.remove(at)?;
+        let file = hit.1.clone();
+        files.push_front(hit);
+        Some(file)
     }
-}
 
-impl Drop for Handle {
-    fn drop(&mut self) {
-        if let Some(file) = self.0.take() {
-            detach(async move { file.close().await });
-        }
+    fn remember(&self, entry: &EntryRef, file: Arc<dyn SmbFile>) {
+        let mut files = lock(&self.files);
+        files.retain(|(e, _)| e != entry);
+        files.push_front((entry.clone(), file));
+        files.truncate(OPEN_FILES);
+    }
+
+    fn forget(&self, entry: &EntryRef) {
+        lock(&self.files).retain(|(e, _)| e != entry);
     }
 }
 
@@ -102,7 +96,27 @@ enum Failure {
     Smb(SmbFailure),
     Timeout,
     Keyring(SecretError),
-    MissingPassword,
+    /// No password to try, or one the server already refused.
+    Refused,
+}
+
+impl Failure {
+    fn poisons_client(&self) -> bool {
+        match self {
+            Failure::Timeout => true,
+            Failure::Smb(f) => f.poisons_client(),
+            Failure::Keyring(_) | Failure::Refused => false,
+        }
+    }
+}
+
+/// Bounds one call; the crate's own timeout reads like ours (whichever fires first).
+async fn deadline<T>(call: impl Future<Output = Result<T, SmbFailure>>) -> Result<T, Failure> {
+    match tokio::time::timeout(DEADLINE, call).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(SmbFailure::Timeout)) | Err(_) => Err(Failure::Timeout),
+        Ok(Err(failure)) => Err(Failure::Smb(failure)),
+    }
 }
 
 impl SmbSourceProvider {
@@ -138,8 +152,6 @@ impl SmbSourceProvider {
                 connector,
                 slot: Mutex::new(None),
                 connecting: tokio::sync::Mutex::new(()),
-                generation: AtomicU64::new(0),
-                files: Mutex::new(VecDeque::new()),
                 refused: Mutex::new(None),
             }),
         }
@@ -152,7 +164,6 @@ impl Inner {
             return Ok(SmbAuth {
                 user: GUEST_USER.into(),
                 password: SecretValue::new(""),
-                guest: true,
             });
         };
         let user = match &self.location.domain {
@@ -160,25 +171,24 @@ impl Inner {
             None => user.clone(),
         };
         // No keyring means no logon: there is no plaintext fallback (ADR-004 rule 6).
-        let key = self.credential.as_ref().ok_or(Failure::MissingPassword)?;
+        let key = self.credential.as_ref().ok_or(Failure::Refused)?;
         let password = self
             .credentials
             .get(key)
             .await
             .map_err(Failure::Keyring)?
-            .ok_or(Failure::MissingPassword)?;
-        Ok(SmbAuth {
-            user,
-            password,
-            guest: false,
-        })
+            .ok_or(Failure::Refused)?;
+        if lock(&self.refused).as_ref() == Some(&password) {
+            return Err(Failure::Refused);
+        }
+        Ok(SmbAuth { user, password })
     }
 
-    fn current(&self) -> Option<Session> {
+    fn current(&self) -> Option<Arc<Session>> {
         lock(&self.slot).clone()
     }
 
-    async fn session(&self) -> Result<Session, Failure> {
+    async fn session(&self) -> Result<Arc<Session>, Failure> {
         if let Some(session) = self.current() {
             return Ok(session);
         }
@@ -187,104 +197,75 @@ impl Inner {
             return Ok(session);
         }
         let auth = self.auth().await?;
-        if !auth.guest && lock(&self.refused).as_ref() == Some(&auth.password) {
-            return Err(Failure::Smb(SmbFailure::Auth));
-        }
         // The crate does not bound `share_connect` on a frozen host (spike 2.3 §3.1).
-        let share =
-            match tokio::time::timeout(DEADLINE, self.connector.connect(&self.location, &auth))
-                .await
-            {
-                Ok(Ok(share)) => share,
-                Ok(Err(SmbFailure::Auth)) => {
-                    if !auth.guest {
-                        *lock(&self.refused) = Some(auth.password);
-                    }
-                    return Err(Failure::Smb(SmbFailure::Auth));
+        let share = match deadline(self.connector.connect(&self.location, &auth)).await {
+            Ok(share) => share,
+            Err(Failure::Smb(SmbFailure::Auth)) => {
+                if !self.location.is_guest() {
+                    *lock(&self.refused) = Some(auth.password);
                 }
-                // At logon, `Access Denied` means these credentials may not open
-                // the share (guest on an authenticated share): refused, not an
-                // outage. The logon itself succeeded, so it is retried later.
-                Ok(Err(SmbFailure::Denied)) => return Err(Failure::Smb(SmbFailure::Auth)),
-                Ok(Err(failure)) => return Err(Failure::Smb(failure)),
-                Err(_) => return Err(Failure::Timeout),
-            };
-        *lock(&self.refused) = None;
-        let session = Session {
-            share,
-            generation: self.generation.fetch_add(1, Ordering::SeqCst) + 1,
+                return Err(Failure::Refused);
+            }
+            // At logon, `Access Denied` means these credentials may not open
+            // the share (guest on an authenticated share): refused, not an
+            // outage. The logon itself succeeded, so it is retried later.
+            Err(Failure::Smb(SmbFailure::Denied)) => return Err(Failure::Refused),
+            Err(failure) => return Err(failure),
         };
+        *lock(&self.refused) = None;
+        let session = Arc::new(Session {
+            share,
+            files: Mutex::new(VecDeque::new()),
+        });
         *lock(&self.slot) = Some(session.clone());
         Ok(session)
     }
 
-    /// Drops the client of `generation` if it is still the current one. Its
-    /// cached files go with it; the next call logs on again.
-    fn discard(&self, generation: u64) {
-        let dropped = {
-            let mut slot = lock(&self.slot);
-            match &*slot {
-                Some(s) if s.generation == generation => slot.take(),
-                _ => None,
-            }
-        };
-        let stale: VecDeque<_> = {
-            let mut files = lock(&self.files);
-            let (stale, kept) = files.drain(..).partition(|f| f.generation == generation);
-            *files = kept;
-            stale
-        };
-        drop(stale);
-        if let Some(session) = dropped {
-            detach(async move { session.share.close().await });
+    /// Drops `session` if it is still the current one; the next call logs on again.
+    fn discard(&self, session: &Arc<Session>) {
+        let mut slot = lock(&self.slot);
+        if slot.as_ref().is_some_and(|s| Arc::ptr_eq(s, session)) {
+            *slot = None;
+            let share = session.share.clone();
+            detach(async move { share.close().await });
         }
     }
 
     /// One remote call under the deadline. A client that failed is never reused.
     async fn bounded<T>(
         &self,
-        session: &Session,
+        session: &Arc<Session>,
         call: impl Future<Output = Result<T, SmbFailure>>,
     ) -> Result<T, Failure> {
-        match tokio::time::timeout(DEADLINE, call).await {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(failure)) => {
-                if failure.poisons_client() {
-                    self.discard(session.generation);
-                }
-                Err(Failure::Smb(failure))
+        deadline(call).await.inspect_err(|failure| {
+            if failure.poisons_client() {
+                self.discard(session);
             }
-            Err(_) => {
-                self.discard(session.generation);
-                Err(Failure::Timeout)
-            }
-        }
+        })
     }
 
     /// `missing` is what a server answering "no such path" means here: a
     /// missing file, an unlisted folder, or a missing source root. Only a
     /// server that answered can say so, an outage never maps to it (C6).
-    fn source_error(&self, failure: Failure, missing: impl FnOnce() -> SourceError) -> SourceError {
+    fn source_error(&self, failure: Failure, missing: SourceError) -> SourceError {
         match failure {
-            Failure::Timeout => SourceError::Timeout,
+            Failure::Timeout | Failure::Smb(SmbFailure::Timeout) => SourceError::Timeout,
             Failure::Keyring(e) => SourceError::Unreachable(e.to_string()),
-            Failure::MissingPassword | Failure::Smb(SmbFailure::Auth) => {
-                SourceError::CredentialsRefused
-            }
+            Failure::Refused | Failure::Smb(SmbFailure::Auth) => SourceError::CredentialsRefused,
             Failure::Smb(SmbFailure::Network(reason)) => {
                 SourceError::Unreachable(format!("{} ({reason})", self.location))
             }
             Failure::Smb(SmbFailure::NoShare) => {
                 SourceError::Unreachable(format!("partage introuvable : {}", self.location))
             }
-            Failure::Smb(SmbFailure::NotFound) => missing(),
+            Failure::Smb(SmbFailure::NotFound) => missing,
             Failure::Smb(SmbFailure::Denied) => SourceError::Io("accès refusé".into()),
             Failure::Smb(SmbFailure::Other(reason)) => SourceError::Io(reason),
         }
     }
 
-    fn root_missing(&self) -> SourceError {
-        SourceError::Unreachable(format!("dossier introuvable : {}", self.location))
+    fn file_error(&self, failure: Failure, entry: &EntryRef) -> SourceError {
+        self.source_error(failure, SourceError::NotFound(entry.clone()))
     }
 
     async fn probe(&self) -> Result<(), Failure> {
@@ -298,7 +279,7 @@ impl Inner {
         Ok(())
     }
 
-    /// Lists one folder (`None`: the source root). Each batch has its own
+    /// Lists one folder (`None`: the source root). Each item has its own
     /// deadline, so a large folder is not cut off by a single 5 s budget.
     async fn list(self: Arc<Self>, dir: Option<EntryRef>) -> Listed {
         let listed = async {
@@ -322,25 +303,18 @@ impl Inner {
         (dir, listed)
     }
 
-    fn absorb(
-        &self,
-        walk: &mut Walk,
-        dir: Option<EntryRef>,
-        listed: Result<Vec<DirItem>, Failure>,
-    ) {
-        let items = match (listed, dir.clone()) {
-            (Ok(items), _) => items,
+    fn absorb(&self, walk: &mut Walk, (dir, listed): Listed) {
+        let items = match listed {
+            Ok(items) => items,
             // Only this subtree is unknown: the rest of the listing stays usable.
-            (Err(Failure::Smb(SmbFailure::Denied | SmbFailure::NotFound)), Some(dir)) => {
-                walk.out.push_back(Err(SourceError::Unlisted(dir)));
+            Err(Failure::Smb(SmbFailure::Denied | SmbFailure::NotFound)) if dir.is_some() => {
+                walk.out.extend(dir.map(|d| Err(SourceError::Unlisted(d))));
                 return;
             }
-            (Err(failure), dir) => {
-                let error = match dir {
-                    None => self.source_error(failure, || self.root_missing()),
-                    Some(dir) => self.source_error(failure, || SourceError::Unlisted(dir)),
-                };
-                walk.fail(error);
+            Err(failure) => {
+                let root_missing =
+                    SourceError::Unreachable(format!("dossier introuvable : {}", self.location));
+                walk.fail(self.source_error(failure, root_missing));
                 return;
             }
         };
@@ -352,9 +326,9 @@ impl Inner {
                 ))));
                 continue;
             };
-            let rel = format!("{prefix}{name}");
-            let Ok(entry) = EntryRef::new(rel.as_str()) else {
-                walk.out.push_back(Err(SourceError::Unsupported(rel)));
+            let Ok(entry) = EntryRef::new(format!("{prefix}{name}")) else {
+                walk.out
+                    .push_back(Err(SourceError::Unsupported(format!("{prefix}{name}"))));
                 continue;
             };
             match (item.is_dir, item.is_reparse) {
@@ -372,104 +346,44 @@ impl Inner {
         }
     }
 
-    /// An open handle on `entry`, from the cache unless `fresh`.
-    async fn file(&self, entry: &EntryRef, fresh: bool) -> Result<(Session, Arc<Handle>), Failure> {
+    /// Opens `entry` and caches the handle for the next reads.
+    async fn open(&self, entry: &EntryRef) -> Result<(Arc<Session>, Arc<dyn SmbFile>), Failure> {
         let session = self.session().await?;
-        if !fresh && let Some(file) = self.cached(entry, session.generation) {
-            return Ok((session, file));
-        }
         let path = self.location.remote_path(entry.components());
         let file = self
             .bounded(&session, session.share.open_file(&path))
             .await?;
-        let file = Arc::new(Handle(Some(file)));
-        self.remember(entry, session.generation, file.clone());
+        session.remember(entry, file.clone());
         Ok((session, file))
     }
 
-    fn cached(&self, entry: &EntryRef, generation: u64) -> Option<Arc<Handle>> {
-        let mut files = lock(&self.files);
-        let at = files
-            .iter()
-            .position(|f| &f.entry == entry && f.generation == generation)?;
-        let open = files.remove(at)?;
-        let file = open.file.clone();
-        files.push_front(open);
-        Some(file)
-    }
-
-    /// Caches a handle of the current session only. Evicted handles close once
-    /// their last reader is done.
-    fn remember(&self, entry: &EntryRef, generation: u64, file: Arc<Handle>) {
-        if self.current().map(|s| s.generation) != Some(generation) {
-            return;
+    async fn file(&self, entry: &EntryRef) -> Result<(Arc<Session>, Arc<dyn SmbFile>), Failure> {
+        let session = self.session().await?;
+        match session.cached(entry) {
+            Some(file) => Ok((session, file)),
+            None => self.open(entry).await,
         }
-        let evicted: Vec<_> = {
-            let mut files = lock(&self.files);
-            let (evicted, mut kept): (VecDeque<_>, VecDeque<_>) = files
-                .drain(..)
-                .partition(|f| &f.entry == entry || f.generation < generation);
-            kept.push_front(OpenFile {
-                entry: entry.clone(),
-                generation,
-                file,
-            });
-            let excess: Vec<_> = (OPEN_FILES..kept.len())
-                .filter_map(|_| kept.pop_back())
-                .collect();
-            *files = kept;
-            evicted.into_iter().chain(excess).collect()
-        };
-        drop(evicted);
-    }
-
-    fn forget(&self, entry: &EntryRef) {
-        let forgotten: VecDeque<_> = {
-            let mut files = lock(&self.files);
-            let (forgotten, kept) = files.drain(..).partition(|f| &f.entry == entry);
-            *files = kept;
-            forgotten
-        };
-        drop(forgotten);
     }
 }
 
 /// A listed folder (`None`: the source root) and its items.
 type Listed = (Option<EntryRef>, Result<Vec<DirItem>, Failure>);
 
-/// A folder listed in its own task, so its deadlines run while the scan is
-/// busy elsewhere: a slow consumer never turns into a false `Timeout`.
-/// Aborted when the scan drops the stream.
-struct Listing(JoinHandle<Listed>);
-
-impl Future for Listing {
-    type Output = Result<Listed, JoinError>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.0).poll(cx)
-    }
-}
-
-impl Drop for Listing {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 struct Walk {
     pending: VecDeque<Option<EntryRef>>,
-    running: FuturesUnordered<Listing>,
+    /// Each folder is listed in its own task, so its deadlines run while the
+    /// scan is busy elsewhere: a slow consumer never turns into a false
+    /// `Timeout`. Dropping the set aborts them.
+    running: JoinSet<Listed>,
     out: VecDeque<Result<SourceEntry, SourceError>>,
-    done: bool,
 }
 
 impl Walk {
     /// Ends the listing with `error`: the scan detects no deletion (C6).
     fn fail(&mut self, error: SourceError) {
         self.out.push_back(Err(error));
-        self.done = true;
         self.pending.clear();
-        self.running.clear();
+        self.running = JoinSet::new();
     }
 }
 
@@ -490,32 +404,24 @@ impl SourceProvider for SmbSourceProvider {
     fn enumerate(&self) -> BoxStream<'_, Result<SourceEntry, SourceError>> {
         let walk = Walk {
             pending: VecDeque::from([None]),
-            running: FuturesUnordered::new(),
+            running: JoinSet::new(),
             out: VecDeque::new(),
-            done: false,
         };
-        let inner = self.inner.clone();
-        stream::unfold(walk, move |mut walk| {
-            let inner = inner.clone();
-            async move {
-                loop {
-                    if let Some(item) = walk.out.pop_front() {
-                        return Some((item, walk));
-                    }
-                    if walk.done {
-                        return None;
-                    }
-                    while walk.running.len() < PARALLEL_LISTINGS
-                        && let Some(dir) = walk.pending.pop_front()
-                    {
-                        walk.running
-                            .push(Listing(tokio::spawn(inner.clone().list(dir))));
-                    }
-                    // Empty: every folder was listed.
-                    match walk.running.next().await? {
-                        Ok((dir, listed)) => inner.absorb(&mut walk, dir, listed),
-                        Err(_) => walk.fail(SourceError::Io("listage interrompu".into())),
-                    }
+        stream::unfold((walk, self.inner.clone()), |(mut walk, inner)| async move {
+            loop {
+                // Refill first: listings keep running while `out` is drained.
+                while walk.running.len() < PARALLEL_LISTINGS
+                    && let Some(dir) = walk.pending.pop_front()
+                {
+                    walk.running.spawn(inner.clone().list(dir));
+                }
+                if let Some(item) = walk.out.pop_front() {
+                    return Some((item, (walk, inner)));
+                }
+                // Empty: every folder was listed, or the walk failed.
+                match walk.running.join_next().await? {
+                    Ok(listed) => inner.absorb(&mut walk, listed),
+                    Err(_) => walk.fail(SourceError::Io("listage interrompu".into())),
                 }
             }
         })
@@ -525,9 +431,9 @@ impl SourceProvider for SmbSourceProvider {
     async fn locate(&self, entry: &EntryRef) -> Result<PlaybackLocator, SourceError> {
         let inner = &self.inner;
         inner
-            .file(entry, true)
+            .open(entry)
             .await
-            .map_err(|f| inner.source_error(f, || SourceError::NotFound(entry.clone())))?;
+            .map_err(|f| inner.file_error(f, entry))?;
         Ok(PlaybackLocator::Gateway(entry.clone()))
     }
 
@@ -538,11 +444,10 @@ impl SourceProvider for SmbSourceProvider {
         buf: &mut [u8],
     ) -> Result<usize, SourceError> {
         let inner = &self.inner;
-        let (session, handle) = inner
-            .file(entry, false)
+        let (session, file) = inner
+            .file(entry)
             .await
-            .map_err(|f| inner.source_error(f, || SourceError::NotFound(entry.clone())))?;
-        let file = handle.file();
+            .map_err(|f| inner.file_error(f, entry))?;
         if buf.is_empty() || offset >= file.len() {
             return Ok(0);
         }
@@ -551,8 +456,8 @@ impl SourceProvider for SmbSourceProvider {
             .bounded(&session, file.read_at(offset, &mut buf[..n]))
             .await
             .map_err(|f| {
-                inner.forget(entry);
-                inner.source_error(f, || SourceError::NotFound(entry.clone()))
+                session.forget(entry);
+                inner.file_error(f, entry)
             })
     }
 }

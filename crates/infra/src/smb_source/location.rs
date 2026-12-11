@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-pub const DEFAULT_PORT: u16 = 445;
+const DEFAULT_PORT: u16 = 445;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmbLocation {
@@ -62,23 +62,11 @@ impl SmbLocation {
         let (host, port) = split_host_port(hostport)?;
 
         let mut parts = path.split('/').filter(|p| !p.is_empty());
-        let share = non_empty(
-            decode(parts.next().ok_or(invalid("partage manquant"))?)?,
-            "partage vide",
-        )?;
+        let share = parts.next().ok_or(invalid("partage manquant"))?;
+        let share = component(decode(share)?, "partage invalide")?;
         let folder = parts
-            .map(|p| {
-                let p = decode(p)?;
-                if p == "." || p == ".." || p.contains(['\\', '/', '\0']) {
-                    Err(invalid("dossier invalide"))
-                } else {
-                    Ok(p)
-                }
-            })
+            .map(|p| component(decode(p)?, "dossier invalide"))
             .collect::<Result<_, _>>()?;
-        if share == "." || share == ".." || share.contains(['\\', '/', '\0']) {
-            return Err(invalid("partage invalide"));
-        }
 
         Ok(Self {
             host,
@@ -119,7 +107,6 @@ impl fmt::Display for SmbLocation {
 }
 
 fn split_host_port(hostport: &str) -> Result<(String, u16), InvalidSmbLocation> {
-    let bracketed = hostport.starts_with('[');
     let (host, port) = if let Some(v6) = hostport.strip_prefix('[') {
         let (host, after) = v6
             .split_once(']')
@@ -132,14 +119,17 @@ fn split_host_port(hostport: &str) -> Result<(String, u16), InvalidSmbLocation> 
             ),
         }
     } else {
-        match hostport.rsplit_once(':') {
+        let (host, port) = match hostport.rsplit_once(':') {
             Some((h, p)) => (h, Some(p)),
             None => (hostport, None),
+        };
+        // An unbracketed IPv6 address would be split at its last `:` as a port.
+        if host.contains(':') {
+            return Err(invalid("adresse IPv6 sans crochets"));
         }
+        (host, port)
     };
-    // An unbracketed IPv6 address would be split at its last `:` as a port.
-    if host.is_empty() || host.contains(['/', '\\', ' ', '%']) || (!bracketed && host.contains(':'))
-    {
+    if host.is_empty() || host.contains(['/', '\\', ' ', '%']) {
         return Err(invalid("hôte invalide"));
     }
     let port = match port {
@@ -151,6 +141,15 @@ fn split_host_port(hostport: &str) -> Result<(String, u16), InvalidSmbLocation> 
             .ok_or(invalid("port invalide"))?,
     };
     Ok((host.to_owned(), port))
+}
+
+/// A share or folder name: one path component, never `.` or `..`.
+fn component(name: String, reason: &'static str) -> Result<String, InvalidSmbLocation> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['\\', '/', '\0']) {
+        Err(invalid(reason))
+    } else {
+        Ok(name)
+    }
 }
 
 fn non_empty(s: String, reason: &'static str) -> Result<String, InvalidSmbLocation> {

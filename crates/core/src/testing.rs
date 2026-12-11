@@ -107,17 +107,32 @@ impl Environment for MemoryEnvironment {
     }
 }
 
-/// In-memory `SecretStore` that can simulate a locked or missing keyring and
-/// counts the calls it receives.
-#[derive(Default)]
-pub struct MemorySecretStore {
-    values: Mutex<BTreeMap<SecretKey, String>>,
+/// In-memory keyring that can simulate a locked or missing backend and counts
+/// the calls it receives. Implements both secret ports, one per key type.
+pub struct MemoryKeyring<K> {
+    values: Mutex<BTreeMap<K, String>>,
     locked: AtomicBool,
     unavailable: AtomicBool,
     calls: AtomicU64,
 }
 
-impl MemorySecretStore {
+/// Settings secrets (`SecretStore`).
+pub type MemorySecretStore = MemoryKeyring<SecretKey>;
+/// Source credentials (`CredentialStore`).
+pub type MemoryCredentialStore = MemoryKeyring<CredentialRef>;
+
+impl<K> Default for MemoryKeyring<K> {
+    fn default() -> Self {
+        Self {
+            values: Mutex::new(BTreeMap::new()),
+            locked: AtomicBool::new(false),
+            unavailable: AtomicBool::new(false),
+            calls: AtomicU64::new(0),
+        }
+    }
+}
+
+impl<K: Ord + Clone> MemoryKeyring<K> {
     pub fn set_locked(&self, locked: bool) {
         self.locked.store(locked, Ordering::SeqCst);
     }
@@ -131,8 +146,8 @@ impl MemorySecretStore {
         self.calls.load(Ordering::SeqCst)
     }
 
-    pub fn stored(&self, key: SecretKey) -> Option<String> {
-        self.values.lock().unwrap().get(&key).cloned()
+    pub fn stored(&self, key: impl std::borrow::Borrow<K>) -> Option<String> {
+        self.values.lock().unwrap().get(key.borrow()).cloned()
     }
 
     fn enter(&self) -> Result<(), SecretError> {
@@ -145,49 +160,32 @@ impl MemorySecretStore {
         }
         Ok(())
     }
-}
 
-#[async_trait]
-impl SecretStore for MemorySecretStore {
-    async fn status(&self, key: SecretKey) -> Result<bool, SecretError> {
-        self.enter()?;
-        Ok(self.values.lock().unwrap().contains_key(&key))
-    }
-
-    async fn set(&self, key: SecretKey, value: SecretValue) -> Result<(), SecretError> {
+    fn put(&self, key: &K, value: SecretValue) -> Result<(), SecretError> {
         self.enter()?;
         self.values
             .lock()
             .unwrap()
-            .insert(key, value.expose().to_owned());
+            .insert(key.clone(), value.expose().to_owned());
         Ok(())
     }
 
-    async fn clear(&self, key: SecretKey) -> Result<(), SecretError> {
+    fn remove(&self, key: &K) -> Result<(), SecretError> {
         self.enter()?;
-        self.values.lock().unwrap().remove(&key);
+        self.values.lock().unwrap().remove(key);
         Ok(())
     }
 
-    async fn get(&self, key: SecretKey) -> Result<Option<SecretValue>, SecretError> {
+    fn read(&self, key: &K) -> Result<Option<SecretValue>, SecretError> {
         self.enter()?;
         Ok(self
             .values
             .lock()
             .unwrap()
-            .get(&key)
+            .get(key)
             .cloned()
             .map(SecretValue::new))
     }
-}
-
-/// In-memory `CredentialStore`, same programmable failures as `MemorySecretStore`.
-#[derive(Default)]
-pub struct MemoryCredentialStore {
-    values: Mutex<BTreeMap<CredentialRef, String>>,
-    locked: AtomicBool,
-    unavailable: AtomicBool,
-    calls: AtomicU64,
 }
 
 impl MemoryCredentialStore {
@@ -199,62 +197,39 @@ impl MemoryCredentialStore {
         }
         store
     }
+}
 
-    pub fn set_locked(&self, locked: bool) {
-        self.locked.store(locked, Ordering::SeqCst);
+#[async_trait]
+impl SecretStore for MemorySecretStore {
+    async fn status(&self, key: SecretKey) -> Result<bool, SecretError> {
+        Ok(self.read(&key)?.is_some())
     }
 
-    pub fn set_unavailable(&self, unavailable: bool) {
-        self.unavailable.store(unavailable, Ordering::SeqCst);
+    async fn set(&self, key: SecretKey, value: SecretValue) -> Result<(), SecretError> {
+        self.put(&key, value)
     }
 
-    /// Number of port calls received, to assert the keyring was not touched.
-    pub fn calls(&self) -> u64 {
-        self.calls.load(Ordering::SeqCst)
+    async fn clear(&self, key: SecretKey) -> Result<(), SecretError> {
+        self.remove(&key)
     }
 
-    pub fn stored(&self, key: &CredentialRef) -> Option<String> {
-        self.values.lock().unwrap().get(key).cloned()
-    }
-
-    fn enter(&self) -> Result<(), SecretError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.unavailable.load(Ordering::SeqCst) {
-            return Err(SecretError::Unavailable("service absent".into()));
-        }
-        if self.locked.load(Ordering::SeqCst) {
-            return Err(SecretError::Locked);
-        }
-        Ok(())
+    async fn get(&self, key: SecretKey) -> Result<Option<SecretValue>, SecretError> {
+        self.read(&key)
     }
 }
 
 #[async_trait]
 impl CredentialStore for MemoryCredentialStore {
     async fn set(&self, key: &CredentialRef, value: SecretValue) -> Result<(), SecretError> {
-        self.enter()?;
-        self.values
-            .lock()
-            .unwrap()
-            .insert(key.clone(), value.expose().to_owned());
-        Ok(())
+        self.put(key, value)
     }
 
     async fn clear(&self, key: &CredentialRef) -> Result<(), SecretError> {
-        self.enter()?;
-        self.values.lock().unwrap().remove(key);
-        Ok(())
+        self.remove(key)
     }
 
     async fn get(&self, key: &CredentialRef) -> Result<Option<SecretValue>, SecretError> {
-        self.enter()?;
-        Ok(self
-            .values
-            .lock()
-            .unwrap()
-            .get(key)
-            .cloned()
-            .map(SecretValue::new))
+        self.read(key)
     }
 }
 

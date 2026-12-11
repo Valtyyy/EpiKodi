@@ -69,10 +69,6 @@ fn collection_locked() -> Result<bool, SecretError> {
     collection.is_locked().map_err(fail)
 }
 
-fn entry(key: SecretKey) -> Result<keyring::Entry, SecretError> {
-    named_entry(key.id())
-}
-
 /// The `source:` prefix keeps source credentials apart from settings secrets,
 /// whose ids never contain `:` (ADR-0010).
 fn credential_user(key: &CredentialRef) -> String {
@@ -102,36 +98,27 @@ fn map_error(err: &keyring::Error) -> SecretError {
     SecretError::Unavailable(reason)
 }
 
-#[async_trait]
-impl SecretStore for KeyringSecretStore {
-    async fn status(&self, key: SecretKey) -> Result<bool, SecretError> {
-        self.run(move || match entry(key)?.get_password() {
-            Ok(_) => Ok(true),
-            Err(keyring::Error::NoEntry) => Ok(false),
-            Err(e) => Err(map_error(&e)),
-        })
-        .await
-    }
-
-    async fn set(&self, key: SecretKey, value: SecretValue) -> Result<(), SecretError> {
+/// One keyring entry per user name, shared by settings secrets and source credentials.
+impl KeyringSecretStore {
+    async fn set_named(&self, user: String, value: SecretValue) -> Result<(), SecretError> {
         self.run(move || {
-            entry(key)?
+            named_entry(&user)?
                 .set_password(value.expose())
                 .map_err(|e| map_error(&e))
         })
         .await
     }
 
-    async fn clear(&self, key: SecretKey) -> Result<(), SecretError> {
-        self.run(move || match entry(key)?.delete_credential() {
+    async fn clear_named(&self, user: String) -> Result<(), SecretError> {
+        self.run(move || match named_entry(&user)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(map_error(&e)),
         })
         .await
     }
 
-    async fn get(&self, key: SecretKey) -> Result<Option<SecretValue>, SecretError> {
-        self.run(move || match entry(key)?.get_password() {
+    async fn get_named(&self, user: String) -> Result<Option<SecretValue>, SecretError> {
+        self.run(move || match named_entry(&user)?.get_password() {
             Ok(v) => Ok(Some(SecretValue::new(v))),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(map_error(&e)),
@@ -141,34 +128,36 @@ impl SecretStore for KeyringSecretStore {
 }
 
 #[async_trait]
+impl SecretStore for KeyringSecretStore {
+    async fn status(&self, key: SecretKey) -> Result<bool, SecretError> {
+        Ok(self.get_named(key.id().into()).await?.is_some())
+    }
+
+    async fn set(&self, key: SecretKey, value: SecretValue) -> Result<(), SecretError> {
+        self.set_named(key.id().into(), value).await
+    }
+
+    async fn clear(&self, key: SecretKey) -> Result<(), SecretError> {
+        self.clear_named(key.id().into()).await
+    }
+
+    async fn get(&self, key: SecretKey) -> Result<Option<SecretValue>, SecretError> {
+        self.get_named(key.id().into()).await
+    }
+}
+
+#[async_trait]
 impl CredentialStore for KeyringSecretStore {
     async fn set(&self, key: &CredentialRef, value: SecretValue) -> Result<(), SecretError> {
-        let user = credential_user(key);
-        self.run(move || {
-            named_entry(&user)?
-                .set_password(value.expose())
-                .map_err(|e| map_error(&e))
-        })
-        .await
+        self.set_named(credential_user(key), value).await
     }
 
     async fn clear(&self, key: &CredentialRef) -> Result<(), SecretError> {
-        let user = credential_user(key);
-        self.run(move || match named_entry(&user)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(map_error(&e)),
-        })
-        .await
+        self.clear_named(credential_user(key)).await
     }
 
     async fn get(&self, key: &CredentialRef) -> Result<Option<SecretValue>, SecretError> {
-        let user = credential_user(key);
-        self.run(move || match named_entry(&user)?.get_password() {
-            Ok(v) => Ok(Some(SecretValue::new(v))),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(map_error(&e)),
-        })
-        .await
+        self.get_named(credential_user(key)).await
     }
 }
 
