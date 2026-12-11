@@ -11,16 +11,17 @@ use async_trait::async_trait;
 use super::MemorySettingsRepository;
 use crate::repository::{conflict, not_found};
 use crate::{
-    AppError, Clock, DeviceRepository, ExtensionRecord, ExtensionRepository, ExtensionStatus,
-    MediaFile, MediaItem, MediaRepository, NewDevice, NewExtension, NewMediaFile, NewMediaItem,
-    NewSource, PairedDevice, PlaybackProgress, ProgressRepository, Repositories, Source,
-    SourceKind, SourceRepository, SourceUpdate,
+    AppError, AudioTags, Clock, DeviceRepository, ExtensionRecord, ExtensionRepository,
+    ExtensionStatus, MediaFile, MediaItem, MediaRepository, NewDevice, NewExtension, NewMediaFile,
+    NewMediaItem, NewSource, PairedDevice, PlaybackProgress, ProgressRepository, Repositories,
+    Source, SourceKind, SourceRepository, SourceUpdate,
 };
 
 #[derive(Default, Clone)]
 struct Db {
     sources: BTreeMap<String, Source>,
     files: BTreeMap<String, MediaFile>,
+    audio_tags: BTreeMap<String, AudioTags>,
     items: BTreeMap<String, MediaItem>,
     progress: BTreeMap<String, PlaybackProgress>,
     devices: BTreeMap<String, PairedDevice>,
@@ -31,6 +32,13 @@ impl Db {
     fn delete_source(&mut self, id: &str) {
         self.sources.remove(id);
         self.files.retain(|_, f| f.source_id != id);
+        self.drop_orphan_tags();
+    }
+
+    /// `ON DELETE CASCADE` of `audio_tags.file_id`.
+    fn drop_orphan_tags(&mut self) {
+        let files = &self.files;
+        self.audio_tags.retain(|id, _| files.contains_key(id));
     }
 }
 
@@ -188,7 +196,10 @@ impl MediaRepository for Media {
             db.files
                 .values()
                 .filter(|f| f.source_id == source_id)
-                .cloned()
+                .map(|f| MediaFile {
+                    has_audio_tags: db.audio_tags.contains_key(&f.id),
+                    ..f.clone()
+                })
                 .collect()
         });
         files.sort_by(|a: &MediaFile, b| a.rel_path.cmp(&b.rel_path));
@@ -210,11 +221,17 @@ impl MediaRepository for Media {
                     .files
                     .values_mut()
                     .find(|f| f.source_id == source_id && f.rel_path == file.rel_path);
-                if let Some(row) = existing {
+                let id = if let Some(row) = existing {
+                    let changed = row.size != file.size || row.mtime_ms != file.mtime_ms;
                     row.size = file.size;
                     row.mtime_ms = file.mtime_ms;
                     row.generation = generation;
                     row.missing_since_ms = None;
+                    let id = row.id.clone();
+                    if changed {
+                        db.audio_tags.remove(&id);
+                    }
+                    id
                 } else if db.files.contains_key(&file.id) {
                     return Err(conflict("Fichier", &file.id));
                 } else {
@@ -229,8 +246,13 @@ impl MediaRepository for Media {
                             mtime_ms: file.mtime_ms,
                             generation,
                             missing_since_ms: None,
+                            has_audio_tags: false,
                         },
                     );
+                    file.id.clone()
+                };
+                if let Some(tags) = &file.audio_tags {
+                    db.audio_tags.insert(id, tags.clone());
                 }
             }
             Ok(())
@@ -259,8 +281,13 @@ impl MediaRepository for Media {
             db.files.retain(|_, f| {
                 f.source_id != source_id || f.missing_since_ms.is_none_or(|since| since > cutoff_ms)
             });
+            db.drop_orphan_tags();
             Ok((before - db.files.len()) as u64)
         })
+    }
+
+    async fn audio_tags(&self, file_id: &str) -> Result<Option<AudioTags>, AppError> {
+        Ok(self.0.read(|db| db.audio_tags.get(file_id).cloned()))
     }
 
     async fn insert_item(&self, item: NewMediaItem) -> Result<MediaItem, AppError> {

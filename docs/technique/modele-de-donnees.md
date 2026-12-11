@@ -16,6 +16,7 @@ Dictionnaire des champs de la base SQLite. Vue d'ensemble et diagramme : [ARCHIT
 | `0003_enrichment.sql` | Candidats, file d'enrichissement, images, casting, genres |
 | `0004_paired_device.sql` | Téléphones appairés |
 | `0005_media_fts.sql` | Recherche plein texte `media_fts` |
+| `0006_audio_tags.sql` | Tags audio lus par le scan |
 
 ## Conventions
 
@@ -74,6 +75,17 @@ Ce qui existe sur une source.
 | `missing_since` | INTEGER | nullable | `NULL` si présent ; sinon date de la première absence constatée, avant purge différée |
 
 Index : `(source_id, generation)` pour détecter les absents, `missing_since` partiel pour la purge.
+
+### `audio_tags`
+
+Tags d'un fichier audio lus par le scan (#42), complétés par ses dossiers `Artiste/Album/`. Ils servent d'entrée à la reconnaissance des pistes (EPIC 06). Une ligne décrit le fichier à la taille et à la date de sa ligne `media_file` : un scan qui voit le fichier changé sans le relire efface la ligne, et le scan suivant le relit.
+
+| Champ | Type | Contrainte | Rôle |
+|---|---|---|---|
+| `file_id` | TEXT | PK, FK `media_file`, cascade | Fichier décrit |
+| `title`, `artist`, `album_artist`, `album` | TEXT | nullable | Textes des tags, ou des dossiers à défaut |
+| `track`, `disc` | INTEGER | ≥ 1, nullable | Numéros de piste et de disque |
+| `duration_ms` | INTEGER | ≥ 0, nullable | Durée lue dans le fichier |
 
 ## Œuvres
 

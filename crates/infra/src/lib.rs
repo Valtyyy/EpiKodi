@@ -1,5 +1,6 @@
 //! Port implementations (filesystem, SMB, keyring, system clock). SQLite lives in `om-repo`.
 
+mod audio_tags;
 mod clock;
 mod environment;
 mod local_source;
@@ -7,6 +8,7 @@ mod secret_store;
 mod smb_source;
 mod source_factory;
 
+pub use audio_tags::LoftyTagReader;
 pub use clock::SystemClock;
 pub use environment::ProcessEnvironment;
 pub use local_source::LocalFolderProvider;

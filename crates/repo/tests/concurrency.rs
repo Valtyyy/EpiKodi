@@ -40,6 +40,7 @@ async fn parallel_scans_never_fail_with_database_locked() {
                         rel_path: format!("b{b}/f{f}.mkv"),
                         size: 1,
                         mtime_ms: 0,
+                        audio_tags: None,
                     })
                     .collect();
                 media.upsert_files(&format!("s{s}"), 1, &files).await?;

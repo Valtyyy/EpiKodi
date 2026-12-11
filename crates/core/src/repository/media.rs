@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 
-use crate::AppError;
+use crate::{AppError, AudioTags};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKind {
@@ -49,6 +49,9 @@ pub struct MediaFile {
     pub generation: u64,
     /// Set when a complete scan no longer saw the file; cleared when it is seen again.
     pub missing_since_ms: Option<u64>,
+    /// Tags of this version of the file are stored (`audio_tags`). False for
+    /// a video, and for an audio file the scan has yet to read.
+    pub has_audio_tags: bool,
 }
 
 /// A file seen by a scan. `id` is only used if the path is new to the source:
@@ -59,6 +62,9 @@ pub struct NewMediaFile {
     pub rel_path: String,
     pub size: u64,
     pub mtime_ms: u64,
+    /// `Some` replaces the stored tags. `None` keeps them if size and mtime are
+    /// unchanged, and drops them otherwise: they described an older version.
+    pub audio_tags: Option<AudioTags>,
 }
 
 #[async_trait]
@@ -66,8 +72,9 @@ pub trait MediaRepository: Send + Sync {
     /// Files of a source ordered by path, missing ones included.
     async fn list_files(&self, source_id: &str) -> Result<Vec<MediaFile>, AppError>;
 
-    /// Records files seen by the scan of `generation`, all or none. A file seen
-    /// again loses its `missing_since`. `not_found` if the source does not exist.
+    /// Records files seen by the scan of `generation`, with their audio tags,
+    /// all or none. A file seen again loses its `missing_since`. `not_found`
+    /// if the source does not exist.
     async fn upsert_files(
         &self,
         source_id: &str,
@@ -87,6 +94,9 @@ pub trait MediaRepository: Send + Sync {
     /// another, which may be about to restore one of its files. Returns the
     /// number of files deleted.
     async fn purge_missing(&self, source_id: &str, cutoff_ms: u64) -> Result<u64, AppError>;
+
+    /// Stored tags of a file, `None` if it has none or does not exist.
+    async fn audio_tags(&self, file_id: &str) -> Result<Option<AudioTags>, AppError>;
 
     async fn insert_item(&self, item: NewMediaItem) -> Result<MediaItem, AppError>;
     async fn get_item(&self, id: &str) -> Result<Option<MediaItem>, AppError>;

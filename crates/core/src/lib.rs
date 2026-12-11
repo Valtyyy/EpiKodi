@@ -1,5 +1,6 @@
 //! Domain services, ports and events. No Tauri, GTK, libmpv or network dependency.
 
+pub mod audio_tags;
 pub mod clock;
 pub mod credentials;
 pub mod error;
@@ -20,6 +21,7 @@ pub mod source_service;
 pub mod testing;
 pub mod ui;
 
+pub use audio_tags::{AudioTagReader, AudioTags, is_audio};
 pub use clock::Clock;
 pub use credentials::{CredentialRef, CredentialStore, InvalidCredentialRef};
 pub use error::AppError;
