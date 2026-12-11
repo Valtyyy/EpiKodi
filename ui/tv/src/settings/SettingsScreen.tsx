@@ -31,7 +31,8 @@ export function SettingsScreen() {
   const loaded = snapshot !== undefined;
 
   useEffect(() => {
-    if (loaded) focusActive();
+    // Only when focus is nowhere: opening this tab from the tab bar keeps it on the tab.
+    if (loaded && document.activeElement === document.body) focusActive();
     // Only the first load should grab focus, not every later focus move.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded]);

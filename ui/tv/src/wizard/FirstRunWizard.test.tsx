@@ -53,7 +53,8 @@ function setup(done = false) {
   return { client, user, ...utils };
 }
 
-const settingsHeading = () => screen.findByRole("heading", { name: "Réglages" });
+// The home screen opens on the Sources tab.
+const homeHeading = () => screen.findByRole("heading", { name: "Sources", level: 1 });
 const stepHeading = (name: RegExp | string) => screen.findByRole("heading", { name });
 
 describe("first-run wizard", () => {
@@ -61,12 +62,12 @@ describe("first-run wizard", () => {
     setup(false);
     expect(await stepHeading(/Ajouter une source/)).toBeInTheDocument();
     expect(screen.getByText("Étape 1 sur 3")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Réglages" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Sources", level: 1 })).toBeNull();
   });
 
   it("is not shown when first_run_completed is true", async () => {
     setup(true);
-    expect(await settingsHeading()).toBeInTheDocument();
+    expect(await homeHeading()).toBeInTheDocument();
     expect(screen.queryByText(/Étape 1 sur 3/)).toBeNull();
   });
 
@@ -80,7 +81,7 @@ describe("first-run wizard", () => {
     expect(h2).toHaveTextContent("Étape 2 sur 3");
   });
 
-  it("lets every step be skipped, then finishes and shows settings", async () => {
+  it("lets every step be skipped, then finishes and shows the home screen", async () => {
     const { user, client } = setup();
     await stepHeading(/Ajouter une source/);
     await user.click(screen.getByRole("button", { name: "Passer cette étape" }));
@@ -89,7 +90,7 @@ describe("first-run wizard", () => {
     await stepHeading(/Adresse de la télécommande/);
     expect(screen.queryByRole("button", { name: "Suivant" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Passer cette étape" }));
-    expect(await settingsHeading()).toBeInTheDocument();
+    expect(await homeHeading()).toBeInTheDocument();
     expect(await completed(client)).toEqual({ type: "bool", value: true });
   });
 
@@ -99,7 +100,7 @@ describe("first-run wizard", () => {
     await user.click(screen.getByRole("button", { name: "Suivant" }));
     await user.click(await screen.findByRole("button", { name: "Suivant" }));
     await user.click(await screen.findByRole("button", { name: "Terminer" }));
-    expect(await settingsHeading()).toBeInTheDocument();
+    expect(await homeHeading()).toBeInTheDocument();
     expect(await completed(client)).toEqual({ type: "bool", value: true });
   });
 
@@ -107,7 +108,7 @@ describe("first-run wizard", () => {
     const { user, client } = setup();
     await stepHeading(/Ajouter/);
     await user.click(screen.getByRole("button", { name: "Passer l'assistant" }));
-    expect(await settingsHeading()).toBeInTheDocument();
+    expect(await homeHeading()).toBeInTheDocument();
     expect(await completed(client)).toEqual({ type: "bool", value: true });
   });
 
@@ -115,11 +116,34 @@ describe("first-run wizard", () => {
     const { user } = setup();
     await stepHeading(/Ajouter/);
     await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("button", { name: "Ajouter une source" })).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
     expect(screen.getByRole("button", { name: "Passer cette étape" })).toHaveFocus();
     await user.keyboard("{ArrowRight}");
     expect(screen.getByRole("button", { name: "Suivant" })).toHaveFocus();
     await user.keyboard("{ArrowDown}");
     expect(screen.getByRole("button", { name: "Passer l'assistant" })).toHaveFocus();
+  });
+
+  it("adds a source with the same form as the Sources screen", async () => {
+    const { user, client } = setup();
+    await stepHeading(/Ajouter/);
+    await user.click(screen.getByRole("button", { name: "Ajouter une source" }));
+    const dialog = await screen.findByRole("dialog", { name: "Ajouter une source" });
+    for (const [field, value] of [
+      ["Nom", "Films"],
+      ["Chemin du dossier", "/media/films"],
+    ]) {
+      await user.click(within(dialog).getByRole("button", { name: new RegExp(`^${field}`) }));
+      const keyboard = await screen.findByRole("dialog", { name: field });
+      await user.keyboard(value);
+      await user.click(within(keyboard).getByRole("button", { name: "Valider" }));
+    }
+    await user.click(within(dialog).getByRole("button", { name: "Enregistrer" }));
+    expect(await screen.findByText("Ajoutée(s) : Films")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect((await client.listSources()).map((s) => s.name)).toEqual(["Films"]);
+    expect(screen.getByRole("button", { name: "Ajouter une autre source" })).toBeInTheDocument();
   });
 
   it("sets the TMDB key without ever rendering it", async () => {
@@ -147,7 +171,7 @@ describe("first-run wizard", () => {
     expect(await screen.findByText("Disque plein")).toBeInTheDocument();
     expect(screen.getByText(/s'affichera de nouveau au prochain lancement/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Continuer" }));
-    expect(await settingsHeading()).toBeInTheDocument();
+    expect(await homeHeading()).toBeInTheDocument();
   });
 
   it("has no axe violations on every step", async () => {

@@ -225,7 +225,9 @@ flowchart LR
     Metadata --> Providers{{MetadataProvider}}
     Metadata --> Art{{ArtworkStore}}
     Sources[SourceService] --> Registry
-    Sources --> Secrets{{SecretStore}}
+    Sources --> Credentials{{CredentialStore}}
+    Sources --> Factory{{SourceProviderFactory}}
+    Sources --> SourceRepo{{SourceRepository}}
     Extensions[ExtensionService] --> Runtime{{ExtensionRuntime}}
     Extensions --> Registry
     Extensions --> Media
@@ -248,6 +250,7 @@ Hexagones : ports. `SourceRegistry` découple la médiathèque des extensions : 
 | `ArtworkStore` | Fichiers dans le répertoire de données | En mémoire |
 | `SecretStore` | Secret Service (`keyring`) | En mémoire |
 | `CredentialStore` | Secret Service (`keyring`), entrée `source:<credential_ref>` ([ADR-0010](docs/adr/0010-identifiants-des-sources.md)) | En mémoire |
+| `SourceProviderFactory` | `DefaultSourceProviderFactory` (`infra`) : dossier local ou partage SMB | Fournisseurs en mémoire par emplacement, demandes enregistrées |
 | `PlayerEngine` | libmpv | Moteur scripté, émet des événements à la demande |
 | `ExtensionRuntime` | Processus `ext-host` | Hôte en mémoire |
 | `UiBridge` | `AppHandle::emit` | Enregistreur |
@@ -294,6 +297,15 @@ pub enum PlaybackLocator {
 Le `SourceRegistry` (`crates/core/src/source_registry.rs`) porte ces règles. Le scan et la lecture reçoivent une poignée qui enveloppe le provider inscrit : chaque appel est borné par `network.timeout_ms`, et les erreurs propres à un fichier ne comptent pas. Les seuils par défaut viennent d'[ADR-0004](docs/adr/0004-client-smb-et-passerelle.md) : ouverture après 3 échecs réseau ou 2 timeouts consécutifs, sonde toutes les 15 s, `Slow` au-delà d'une latence médiane de 1 s et retour à `Online` sous 500 ms. Un changement d'état est publié sur l'`EventBus` (`AppEvent::SourceHealthChanged`) et envoyé à l'interface (`UiEvent::SourceHealth`). L'état initial s'obtient par la commande `get_source_health`.
 
 **Identifiants SMB.** `sources.credential_ref` ne contient qu'une référence vers le Secret Service. Si aucun trousseau n'est disponible, l'ajout d'une source authentifiée échoue avec un message explicite plutôt que de stocker le mot de passe en clair. Un partage invité reste possible.
+
+**Gestion des sources.** `SourceService` (`crates/core/src/source_service.rs`) ajoute, modifie, supprime et teste les dossiers locaux et les partages SMB. Il est le seul écrivain de `CredentialStore` ([ADR-0010](docs/adr/0010-identifiants-des-sources.md)). Il construit les fournisseurs par le port `SourceProviderFactory`, et les inscrit dans le `SourceRegistry` au démarrage, à l'ajout et à chaque modification.
+
+- **Validation.** Le formulaire envoie les champs tels que saisis (`SourceDraft`). Rust les valide un par un : chaque erreur nomme son champ (`name`, `path`, `host`, `port`, `share`, `folder`, `domain`, `user`, `password`) et porte une suggestion. L'adresse `smb://` est construite et relue par `om_core::SmbLocation`.
+- **Mot de passe.** À l'ajout, la ligne SQLite est insérée d'abord, ce qui réserve son identifiant, puis le mot de passe est écrit dans le trousseau. Si le trousseau échoue, la ligne est retirée et rien n'est enregistré. Sans nouveau mot de passe, une modification garde l'ancien, seulement si le serveur, le port, le domaine et l'utilisateur sont inchangés : un mot de passe enregistré n'est jamais envoyé à un autre compte ni à une autre machine, ni par l'enregistrement ni par le test. Le passage en accès invité l'efface, comme la suppression de la source.
+- **Modification.** Le fournisseur n'est remplacé que si l'adresse ou l'entrée du trousseau change : un simple renommage garde le coupe-circuit et l'état de santé. L'interface relance un scan après un ajout ou un changement d'adresse.
+- **Test de connexion.** `test` appelle `SourceProvider::health` sur un fournisseur non inscrit, borné par `network.timeout_ms`. Si la source répond `Unreachable`, le premier élément de `enumerate` distingue des identifiants refusés (erreur liée au mot de passe, ou à l'utilisateur pour un accès invité) d'une panne. Le fournisseur SMB garde en mémoire le mot de passe refusé : ce second appel ne coûte pas un second échec d'ouverture de session. Sans réponse, le résultat est « non vérifié » et l'enregistrement reste possible (§9).
+- **Suppression.** La source et ses fichiers quittent la base, le fournisseur est retiré du registre et l'entrée du trousseau est effacée. Rien n'est supprimé sur le disque ni sur le partage.
+- **Sources d'extension.** Elles sont listées en lecture seule : leur extension les inscrit et les gère.
 
 ### Algorithme de scan
 

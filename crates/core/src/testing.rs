@@ -6,8 +6,8 @@ mod repositories;
 pub use repositories::MemoryRepositories;
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
@@ -15,8 +15,9 @@ use futures_util::stream::{self, BoxStream};
 
 use crate::{
     AppError, Clock, CredentialRef, CredentialStore, EntryRef, Environment, PlaybackLocator,
-    SecretError, SecretKey, SecretStore, SecretValue, SettingsRepository, SourceEntry, SourceError,
-    SourceHealth, SourceProvider, UiBridge, UiEvent,
+    ProviderCredential, SecretError, SecretKey, SecretStore, SecretValue, SettingsRepository,
+    SourceEntry, SourceError, SourceHealth, SourceKind, SourceProvider, SourceProviderFactory,
+    UiBridge, UiEvent,
 };
 
 /// Clock that only moves when told to.
@@ -255,6 +256,7 @@ impl UiBridge for RecordingUiBridge {
 pub struct MemorySourceProvider {
     files: Mutex<BTreeMap<EntryRef, (Vec<u8>, u64)>>,
     unreachable: AtomicBool,
+    refused: AtomicBool,
     fail_after: Mutex<Option<usize>>,
     unlisted: Mutex<Option<EntryRef>>,
     unsupported: Mutex<Vec<String>>,
@@ -278,6 +280,12 @@ impl MemorySourceProvider {
         self.unreachable.store(unreachable, Ordering::SeqCst);
     }
 
+    /// Every call fails with `CredentialsRefused`, like a share refusing the
+    /// password; the probe then reports `Unreachable` (ADR-0010).
+    pub fn refuse_credentials(&self, refused: bool) {
+        self.refused.store(refused, Ordering::SeqCst);
+    }
+
     /// Next enumerations yield `n` entries then fail, like a share dropping
     /// mid-scan. `None` restores complete listings.
     pub fn fail_enumeration_after(&self, n: Option<usize>) {
@@ -297,6 +305,9 @@ impl MemorySourceProvider {
     }
 
     fn check_reachable(&self) -> Result<(), SourceError> {
+        if self.refused.load(Ordering::SeqCst) {
+            return Err(SourceError::CredentialsRefused);
+        }
         if self.unreachable.load(Ordering::SeqCst) {
             return Err(SourceError::Unreachable("injoignable (simulé)".into()));
         }
@@ -390,5 +401,51 @@ impl SourceProvider for MemorySourceProvider {
         let n = buf.len().min(contents.len() - start);
         buf[..n].copy_from_slice(&contents[start..start + n]);
         Ok(n)
+    }
+}
+
+/// `SourceProviderFactory` handing out the providers a test set per location
+/// (a new empty `MemorySourceProvider` otherwise), and recording each request.
+#[derive(Default)]
+pub struct MemorySourceProviderFactory {
+    providers: Mutex<BTreeMap<String, Arc<dyn SourceProvider>>>,
+    requests: Mutex<Vec<(SourceKind, String, ProviderCredential)>>,
+}
+
+impl MemorySourceProviderFactory {
+    pub fn set(&self, location: &str, provider: Arc<dyn SourceProvider>) {
+        self.providers
+            .lock()
+            .unwrap()
+            .insert(location.into(), provider);
+    }
+
+    /// `(kind, location, credential)` of every `create`, oldest first.
+    pub fn requests(&self) -> Vec<(SourceKind, String, ProviderCredential)> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl SourceProviderFactory for MemorySourceProviderFactory {
+    fn create(
+        &self,
+        kind: &SourceKind,
+        location: &str,
+        credential: ProviderCredential,
+    ) -> Result<Arc<dyn SourceProvider>, AppError> {
+        if let SourceKind::Extension { .. } = kind {
+            return Err(AppError::new("unsupported", "source d'extension"));
+        }
+        self.requests
+            .lock()
+            .unwrap()
+            .push((kind.clone(), location.into(), credential));
+        Ok(self
+            .providers
+            .lock()
+            .unwrap()
+            .get(location)
+            .cloned()
+            .unwrap_or_else(|| Arc::new(MemorySourceProvider::default())))
     }
 }

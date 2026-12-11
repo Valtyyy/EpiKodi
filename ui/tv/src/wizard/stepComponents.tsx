@@ -1,5 +1,9 @@
+import { useState } from "react";
 import type { GridItemProps, SecretStatus } from "@om/shared";
+import { useRescanSource } from "../api/sources";
+import { Button, Dialog, controlClass, useAnnounce } from "../components";
 import { SecretField } from "../settings/SecretField";
+import { SourceForm } from "../sources/SourceForm";
 
 export interface StepProps {
   secrets: SecretStatus[];
@@ -7,12 +11,42 @@ export interface StepProps {
   getGridProps: (row: number, col: number) => GridItemProps;
 }
 
-export function SourceStep() {
+/** The same form as the Sources screen (ARCHITECTURE.md section 9, first-run wizard). */
+export function SourceStep({ getGridProps }: StepProps) {
+  const [open, setOpen] = useState(false);
+  const [added, setAdded] = useState<string[]>([]);
+  const rescan = useRescanSource();
+  const announce = useAnnounce();
   return (
-    <p className="text-tv-md text-content-muted">
-      Les sources (dossiers locaux ou partages réseau) seront ajoutées depuis la gestion des
-      sources. Vous pourrez le faire plus tard, cette étape peut être passée.
-    </p>
+    <>
+      <p className="text-tv-md text-content-muted">
+        Un dossier de cet ordinateur ou un partage réseau. Vous pourrez en ajouter d'autres depuis
+        l'écran Sources, et cette étape peut être passée.
+      </p>
+      {added.length > 0 && <p className="mt-4 text-tv-md">Ajoutée(s) : {added.join(", ")}</p>}
+      <Button
+        className={`${controlClass} mt-4`}
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+        {...getGridProps(0, 0)}
+      >
+        {added.length > 0 ? "Ajouter une autre source" : "Ajouter une source"}
+      </Button>
+      {open && (
+        <Dialog title="Ajouter une source" onClose={() => setOpen(false)}>
+          <SourceForm
+            onCancel={() => setOpen(false)}
+            onSaved={(view) => {
+              setOpen(false);
+              setAdded((prev) => [...prev, view.name]);
+              announce(`Source ${view.name} enregistrée`);
+              // Its first scan runs while the wizard goes on; errors show on the Sources screen.
+              rescan.mutate(view.id);
+            }}
+          />
+        </Dialog>
+      )}
+    </>
   );
 }
 

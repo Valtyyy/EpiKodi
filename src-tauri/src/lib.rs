@@ -61,6 +61,11 @@ pub fn run() {
             commands::settings::clear_secret,
             commands::sources::get_source_health,
             commands::sources::rescan_source,
+            commands::sources::list_sources,
+            commands::sources::test_source,
+            commands::sources::create_source,
+            commands::sources::update_source,
+            commands::sources::delete_source,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

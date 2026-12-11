@@ -3,11 +3,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use infra::{KeyringSecretStore, LocalFolderProvider, ProcessEnvironment, SystemClock};
+use infra::{DefaultSourceProviderFactory, KeyringSecretStore, ProcessEnvironment, SystemClock};
 use om_core::{
-    AppError, Clock, Environment, EventBus, HealthPolicy, InputService, PingService, Repositories,
-    ScanService, SecretStore, SettingWarning, SettingsService, SourceKind, SourceRegistry,
-    SourceRepository, UiBridge,
+    AppError, Clock, CredentialStore, Environment, EventBus, HealthPolicy, InputService,
+    PingService, Repositories, ScanService, SecretStore, SettingWarning, SettingsService,
+    SourceRegistry, SourceService, UiBridge,
 };
 use tauri::Manager;
 use tokio::sync::Semaphore;
@@ -19,9 +19,10 @@ pub struct Services {
     pub events: EventBus,
     pub input: InputService,
     pub ping: PingService,
+    pub registry: SourceRegistry,
     pub scan: ScanService,
     pub settings: SettingsService,
-    pub sources: SourceRegistry,
+    pub sources: SourceService,
 }
 
 /// `build` with the Tauri implementation of `UiBridge`, so `lib.rs` never picks a port
@@ -54,10 +55,13 @@ pub async fn build(data_dir: &Path, ui: Arc<dyn UiBridge>) -> Result<Services, A
             (om_repo::open_in_memory(clock).await?, vec![warning])
         }
     };
+    // One keyring, seen through its two ports (ADR-0010).
+    let keyring = Arc::new(KeyringSecretStore::new());
     Ok(assemble(
         repos,
         Arc::new(ProcessEnvironment),
-        Arc::new(KeyringSecretStore::new()),
+        keyring.clone(),
+        keyring,
         ui,
         warnings,
     )
@@ -77,13 +81,14 @@ async fn assemble(
     repos: Repositories,
     env: Arc<dyn Environment>,
     secrets: Arc<dyn SecretStore>,
+    credentials: Arc<dyn CredentialStore>,
     ui: Arc<dyn UiBridge>,
     warnings: Vec<SettingWarning>,
 ) -> Services {
     let events = EventBus::new();
     let settings =
         SettingsService::load_with_warnings(repos.settings, env, secrets, warnings).await;
-    let sources = SourceRegistry::new(
+    let registry = SourceRegistry::new(
         settings.view(),
         events.clone(),
         ui.clone(),
@@ -94,9 +99,17 @@ async fn assemble(
     let walk_permits = Arc::new(Semaphore::new(
         settings.view().current().scan_parallelism as usize,
     ));
-    register_local_sources(&sources, repos.sources.as_ref(), &walk_permits).await;
+    let sources = SourceService::new(
+        repos.sources.clone(),
+        credentials.clone(),
+        registry.clone(),
+        Arc::new(DefaultSourceProviderFactory::new(credentials, walk_permits)),
+        Arc::new(SystemClock),
+        settings.view(),
+    );
+    sources.register_stored().await;
     let scan = ScanService::new(
-        sources.clone(),
+        registry.clone(),
         repos.sources,
         repos.media,
         settings.view(),
@@ -105,29 +118,11 @@ async fn assemble(
     Services {
         input: InputService::new(ui),
         ping: PingService::new(Arc::new(SystemClock), events.clone()),
+        registry,
         scan,
         settings,
         sources,
         events,
-    }
-}
-
-/// Registers a provider for every stored local folder. SMB (#39) and
-/// extension sources register theirs when those providers exist. An
-/// unreadable source table leaves the registry empty: the app still starts.
-async fn register_local_sources(
-    registry: &SourceRegistry,
-    repo: &dyn SourceRepository,
-    walk_permits: &Arc<Semaphore>,
-) {
-    match repo.list().await {
-        Ok(stored) => {
-            for source in stored.into_iter().filter(|s| s.kind == SourceKind::Local) {
-                let provider = LocalFolderProvider::new(source.location, Arc::clone(walk_permits));
-                registry.register(source.id, Arc::new(provider));
-            }
-        }
-        Err(e) => eprintln!("cannot load sources: {}", e.message),
     }
 }
 
@@ -138,6 +133,7 @@ pub fn register<R: tauri::Runtime>(app: &impl Manager<R>, services: Services) {
         events,
         input,
         ping,
+        registry,
         scan,
         settings,
         sources,
@@ -146,6 +142,7 @@ pub fn register<R: tauri::Runtime>(app: &impl Manager<R>, services: Services) {
     app.manage(events);
     app.manage(input);
     app.manage(ping);
+    app.manage(registry);
     app.manage(scan);
     app.manage(settings);
     app.manage(sources);
@@ -155,8 +152,10 @@ pub fn register<R: tauri::Runtime>(app: &impl Manager<R>, services: Services) {
 mod tests {
     use super::*;
     use om_core::testing::{
-        ManualClock, MemoryEnvironment, MemoryRepositories, MemorySecretStore, RecordingUiBridge,
+        ManualClock, MemoryCredentialStore, MemoryEnvironment, MemoryRepositories,
+        MemorySecretStore, RecordingUiBridge,
     };
+    use om_core::{SourceHealth, SourceKind};
 
     #[tokio::test]
     async fn every_service_is_managed_after_register() {
@@ -165,6 +164,7 @@ mod tests {
             MemoryRepositories::new(Arc::new(ManualClock::new(0))).repositories(),
             Arc::new(MemoryEnvironment::default()),
             Arc::new(MemorySecretStore::default()),
+            Arc::new(MemoryCredentialStore::default()),
             Arc::new(RecordingUiBridge::default()),
             Vec::new(),
         )
@@ -184,31 +184,40 @@ mod tests {
             app.try_state::<SourceRegistry>().is_some(),
             "SourceRegistry"
         );
+        assert!(app.try_state::<SourceService>().is_some(), "SourceService");
     }
 
     #[tokio::test]
-    async fn stored_local_sources_are_registered() {
+    async fn stored_local_and_smb_sources_are_registered() {
         let repos = MemoryRepositories::new(Arc::new(ManualClock::new(0))).repositories();
-        repos
-            .sources
-            .insert(om_core::NewSource {
-                id: "films".into(),
-                kind: SourceKind::Local,
-                name: "Films".into(),
-                location: "/media/films".into(),
-                credential_ref: None,
-            })
-            .await
-            .unwrap();
+        for (id, kind, location) in [
+            ("films", SourceKind::Local, "/media/films"),
+            ("nas", SourceKind::Smb, "smb://nas/Media"),
+        ] {
+            repos
+                .sources
+                .insert(om_core::NewSource {
+                    id: id.into(),
+                    kind,
+                    name: id.into(),
+                    location: location.into(),
+                    credential_ref: None,
+                })
+                .await
+                .unwrap();
+        }
         let services = assemble(
             repos,
             Arc::new(MemoryEnvironment::default()),
             Arc::new(MemorySecretStore::default()),
+            Arc::new(MemoryCredentialStore::default()),
             Arc::new(RecordingUiBridge::default()),
             Vec::new(),
         )
         .await;
-        assert!(services.sources.provider("films").is_some());
+        assert!(services.registry.provider("films").is_some());
+        // Registered, not probed yet: the monitor is not running in this test.
+        assert_eq!(services.registry.health("nas"), Some(SourceHealth::Online));
     }
 }
 
