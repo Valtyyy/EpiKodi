@@ -162,9 +162,12 @@ impl SourceRepository for Sources {
         })
     }
 
-    async fn begin_generation(&self, id: &str) -> Result<u64, AppError> {
+    async fn begin_generation(&self, id: &str, base: u64) -> Result<u64, AppError> {
         self.0.write(|db, _| {
             let row = source_mut(db, id)?;
+            if row.current_generation != base {
+                return Err(conflict("Source", id));
+            }
             row.current_generation += 1;
             Ok(row.current_generation)
         })
@@ -234,26 +237,28 @@ impl MediaRepository for Media {
         })
     }
 
-    async fn mark_missing(&self, source_id: &str, generation: u64) -> Result<u64, AppError> {
+    async fn mark_missing(&self, source_id: &str, file_ids: &[String]) -> Result<u64, AppError> {
         self.0.write(|db, now| {
             let mut count = 0;
-            for f in db.files.values_mut().filter(|f| {
-                f.source_id == source_id
-                    && f.generation < generation
+            for id in file_ids {
+                if let Some(f) = db.files.get_mut(id)
+                    && f.source_id == source_id
                     && f.missing_since_ms.is_none()
-            }) {
-                f.missing_since_ms = Some(now);
-                count += 1;
+                {
+                    f.missing_since_ms = Some(now);
+                    count += 1;
+                }
             }
             Ok(count)
         })
     }
 
-    async fn purge_missing(&self, cutoff_ms: u64) -> Result<u64, AppError> {
+    async fn purge_missing(&self, source_id: &str, cutoff_ms: u64) -> Result<u64, AppError> {
         self.0.write(|db, _| {
             let before = db.files.len();
-            db.files
-                .retain(|_, f| f.missing_since_ms.is_none_or(|since| since > cutoff_ms));
+            db.files.retain(|_, f| {
+                f.source_id != source_id || f.missing_since_ms.is_none_or(|since| since > cutoff_ms)
+            });
             Ok((before - db.files.len()) as u64)
         })
     }

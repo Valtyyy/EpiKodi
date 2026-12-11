@@ -146,14 +146,28 @@ impl SourceRepository for SqliteSourceRepository {
         Ok(())
     }
 
-    async fn begin_generation(&self, id: &str) -> Result<u64, AppError> {
-        let query = sqlx::query(
+    async fn begin_generation(&self, id: &str, base: u64) -> Result<u64, AppError> {
+        let row = sqlx::query(
             "UPDATE source SET current_generation = current_generation + 1 \
-             WHERE id = ?1 RETURNING current_generation",
+             WHERE id = ?1 AND current_generation = ?2 RETURNING current_generation",
         )
-        .bind(id);
-        let row = self.update_one(query, id).await?;
-        Ok(from_sql(row.try_get(0).map_err(db_error)?))
+        .bind(id)
+        .bind(to_sql(base))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?;
+        if let Some(row) = row {
+            return Ok(from_sql(row.try_get(0).map_err(db_error)?));
+        }
+        let exists = sqlx::query("SELECT 1 FROM source WHERE id = ?1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_error)?;
+        Err(match exists {
+            Some(_) => conflict("Source", id),
+            None => not_found("Source", id),
+        })
     }
 
     async fn mark_scanned(&self, id: &str) -> Result<(), AppError> {

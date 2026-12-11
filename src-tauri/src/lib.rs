@@ -2,7 +2,7 @@ mod bootstrap;
 mod commands;
 mod ui_bridge;
 
-use om_core::{SettingsService, SourceRegistry};
+use om_core::{ScanService, SettingsService, SourceRegistry};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// Smallest inner size the window can be resized to, in logical pixels.
@@ -25,6 +25,8 @@ pub fn run() {
             tauri::async_runtime::spawn(
                 app.state::<SourceRegistry>().inner().clone().run_monitor(),
             );
+            // Startup and periodic scans (`library.scan_on_startup`, `scan_interval_min`).
+            tauri::async_runtime::spawn(app.state::<ScanService>().inner().clone().run_periodic());
 
             let mut view = app.state::<SettingsService>().view();
             let window =
@@ -57,7 +59,8 @@ pub fn run() {
             commands::settings::update_settings,
             commands::settings::set_secret,
             commands::settings::clear_secret,
-            commands::sources::get_source_health
+            commands::sources::get_source_health,
+            commands::sources::rescan_source,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

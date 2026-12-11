@@ -143,26 +143,40 @@ impl MediaRepository for SqliteMediaRepository {
         tx.commit().await.map_err(db_error)
     }
 
-    async fn mark_missing(&self, source_id: &str, generation: u64) -> Result<u64, AppError> {
-        let done = sqlx::query(
-            "UPDATE media_file SET missing_since = ?3 \
-             WHERE source_id = ?1 AND generation < ?2 AND missing_since IS NULL",
-        )
-        .bind(source_id)
-        .bind(to_sql(generation))
-        .bind(to_sql(self.clock.now_ms()))
-        .execute(&self.pool)
-        .await
-        .map_err(db_error)?;
-        Ok(done.rows_affected())
-    }
-
-    async fn purge_missing(&self, cutoff_ms: u64) -> Result<u64, AppError> {
-        let done = sqlx::query("DELETE FROM media_file WHERE missing_since <= ?1")
-            .bind(to_sql(cutoff_ms))
-            .execute(&self.pool)
+    async fn mark_missing(&self, source_id: &str, file_ids: &[String]) -> Result<u64, AppError> {
+        // IMMEDIATE for the same reason as `upsert_files`.
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(db_error)?;
+        let now = to_sql(self.clock.now_ms());
+        let mut marked = 0;
+        for id in file_ids {
+            let done = sqlx::query(
+                "UPDATE media_file SET missing_since = ?3 \
+                 WHERE id = ?1 AND source_id = ?2 AND missing_since IS NULL",
+            )
+            .bind(id)
+            .bind(source_id)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+            marked += done.rows_affected();
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(marked)
+    }
+
+    async fn purge_missing(&self, source_id: &str, cutoff_ms: u64) -> Result<u64, AppError> {
+        let done =
+            sqlx::query("DELETE FROM media_file WHERE source_id = ?1 AND missing_since <= ?2")
+                .bind(source_id)
+                .bind(to_sql(cutoff_ms))
+                .execute(&self.pool)
+                .await
+                .map_err(db_error)?;
         Ok(done.rows_affected())
     }
 

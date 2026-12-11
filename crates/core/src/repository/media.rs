@@ -75,14 +75,18 @@ pub trait MediaRepository: Send + Sync {
         files: &[NewMediaFile],
     ) -> Result<(), AppError>;
 
-    /// First step of a deletion: stamps `missing_since` on the present files of
-    /// the source that the scan of `generation` did not see. Call it only after
-    /// a complete listing (C6). Returns the number of files newly marked.
-    async fn mark_missing(&self, source_id: &str, generation: u64) -> Result<u64, AppError>;
+    /// First step of a deletion: stamps `missing_since` on the given files of
+    /// the source, all or none. Ids of another source, unknown or already
+    /// missing are ignored, so a first date is kept. The scan passes exactly
+    /// the files a complete listing no longer saw (C6). Returns the number of
+    /// files newly marked.
+    async fn mark_missing(&self, source_id: &str, file_ids: &[String]) -> Result<u64, AppError>;
 
-    /// Second step: deletes files missing since `cutoff_ms` or earlier.
-    /// Returns the number of files deleted.
-    async fn purge_missing(&self, cutoff_ms: u64) -> Result<u64, AppError>;
+    /// Second step: deletes the source's files missing since `cutoff_ms` or
+    /// earlier. Scoped to one source so that it never races the scan of
+    /// another, which may be about to restore one of its files. Returns the
+    /// number of files deleted.
+    async fn purge_missing(&self, source_id: &str, cutoff_ms: u64) -> Result<u64, AppError>;
 
     async fn insert_item(&self, item: NewMediaItem) -> Result<MediaItem, AppError>;
     async fn get_item(&self, id: &str) -> Result<Option<MediaItem>, AppError>;

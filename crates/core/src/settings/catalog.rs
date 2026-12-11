@@ -146,6 +146,38 @@ settings_catalog! {
         apply: NextOperation,
         visible: true,
     };
+    scan_on_startup: bool = true => {
+        key: "library.scan_on_startup",
+        section: "Bibliothèque",
+        label: "Analyse au démarrage",
+        description: Some("Analyse toutes les sources au lancement de l'application."),
+        kind: SettingKind::Bool,
+        unit: None::<&str>,
+        apply: NextOperation,
+        visible: true,
+    };
+    scan_interval_min: u32 = 60 => {
+        key: "library.scan_interval_min",
+        section: "Bibliothèque",
+        label: "Intervalle d'analyse",
+        description: Some("Temps entre deux analyses automatiques. 0 les désactive."),
+        kind: SettingKind::Int { min: 0, max: 1_440, step: 5 },
+        unit: Some("min"),
+        apply: NextOperation,
+        visible: true,
+    };
+    purge_grace_days: u32 = 30 => {
+        key: "library.purge_grace_days",
+        section: "Bibliothèque",
+        label: "Délai avant suppression",
+        description: Some(
+            "Durée pendant laquelle un fichier disparu garde sa progression et ses favoris."
+        ),
+        kind: SettingKind::Int { min: 1, max: 365, step: 1 },
+        unit: Some("jours"),
+        apply: NextOperation,
+        visible: true,
+    };
     hardware_decoding: bool = true => {
         key: "playback.hardware_decoding",
         section: "Lecture",

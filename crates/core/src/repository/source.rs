@@ -53,8 +53,11 @@ pub trait SourceRepository: Send + Sync {
     async fn update(&self, id: &str, update: SourceUpdate) -> Result<Source, AppError>;
     /// Removes the source and its files. `not_found` if absent.
     async fn delete(&self, id: &str) -> Result<(), AppError>;
-    /// Increments and returns the source's generation: the start of a scan.
-    async fn begin_generation(&self, id: &str) -> Result<u64, AppError>;
+    /// Moves the source's generation from `base` to `base + 1` and returns it:
+    /// the start of a scan. Compare and increment are one step, so a plan
+    /// refused as stale consumes no generation. `conflict` if the generation
+    /// is no longer `base`, `not_found` if the source does not exist.
+    async fn begin_generation(&self, id: &str, base: u64) -> Result<u64, AppError>;
     /// Stamps `last_scan_at` with the current time: the end of a complete scan.
     async fn mark_scanned(&self, id: &str) -> Result<(), AppError>;
 }

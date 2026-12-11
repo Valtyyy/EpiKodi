@@ -326,6 +326,13 @@ Trois garde-fous :
 - **Suppression en deux temps.** `missing_since` conserve la progression et les favoris pendant une période de grâce, si un disque revient plus tard.
 - **Corrections protégées.** `match_locked` empêche un nouveau scan d'écraser une correction manuelle.
 
+Le `ScanService` (`crates/core/src/scan.rs`) sépare la lecture de l'écriture :
+
+- **`scan(source)`** ne fait que lire. Il compare le parcours à la base et renvoie un `ScanPlan`, la liste des changements : ajouté, modifié, inchangé, revenu, absent. Toute erreur de parcours renvoie `Err` et rien n'est écrit. Une source déjà `Unreachable` dans le registre n'est pas parcourue. Un nom `Unsupported` est ignoré. Un dossier `Unlisted` ne produit aucun « absent » sous lui.
+- **`apply(plan)`** écrit. Il passe la source de la génération du plan à la suivante en une seule opération (comparer et incrémenter) : un plan refusé parce qu'un autre scan a été appliqué entre-temps ne consomme aucune génération. Il écrit ensuite les fichiers vus par lots de 500 (une transaction par lot), puis seulement marque les absents par leurs identifiants, par lots aussi. Un échec en cours de route ne marque donc aucun fichier absent à tort. `last_scan_at` n'est mis à jour que si le parcours était complet (aucun dossier `Unlisted`).
+- **`rescan(source)`** enchaîne scan, application et purge de cette source, une seule fois à la fois par source. Un échec de la purge est journalisé sans masquer le rapport du scan déjà écrit. C'est le déclenchement manuel (commande `rescan_source`). `run_periodic` le lance sur toutes les sources au démarrage puis à intervalle régulier.
+- **Purge.** Supprime les fichiers d'une source absents depuis plus de `library.purge_grace_days`. Elle est limitée à la source scannée : purger une autre source pourrait supprimer un fichier que son scan en cours s'apprête à marquer comme revenu. L'œuvre, sa progression et ses favoris restent : un fichier revenu avant la purge garde son identifiant et son lien vers l'œuvre.
+
 La performance exigée (1 000 fichiers) est mesurée par phase sur une arborescence générée : parcours, reconnaissance et écriture séparément, en local et sur le Samba de test. Les résultats vont dans la documentation d'exploitation.
 
 ### Reconnaissance
@@ -746,7 +753,7 @@ impl SettingsService {
 | Moment d'application | Réglages |
 |---|---|
 | Immédiat | Thème, langue, seuils, clé TMDB, journalisation |
-| Prochaine opération | Délai réseau, parallélisme : prochain scan |
+| Prochaine opération | Délai réseau, parallélisme, scan au démarrage, intervalle du scan périodique (`0` le désactive), durée de grâce avant purge : prochain scan |
 | Prochaine lecture | Décodage matériel, tampon réseau, sortie audio |
 | Avec vérification et retour arrière | Adresse d'écoute de la télécommande (ci-dessous) |
 

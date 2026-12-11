@@ -256,6 +256,8 @@ pub struct MemorySourceProvider {
     files: Mutex<BTreeMap<EntryRef, (Vec<u8>, u64)>>,
     unreachable: AtomicBool,
     fail_after: Mutex<Option<usize>>,
+    unlisted: Mutex<Option<EntryRef>>,
+    unsupported: Mutex<Vec<String>>,
 }
 
 impl MemorySourceProvider {
@@ -282,6 +284,18 @@ impl MemorySourceProvider {
         *self.fail_after.lock().unwrap() = n;
     }
 
+    /// Next enumerations report `rel_path` as unreadable and omit every file
+    /// under it, like a folder without read permission. `None` restores it.
+    pub fn set_unlisted(&self, rel_path: Option<&str>) {
+        *self.unlisted.lock().unwrap() =
+            rel_path.map(|p| EntryRef::new(p).expect("valid test path"));
+    }
+
+    /// Adds a file whose name the source cannot represent (`Unsupported`).
+    pub fn put_unsupported(&self, name: &str) {
+        self.unsupported.lock().unwrap().push(name.into());
+    }
+
     fn check_reachable(&self) -> Result<(), SourceError> {
         if self.unreachable.load(Ordering::SeqCst) {
             return Err(SourceError::Unreachable("injoignable (simulé)".into()));
@@ -293,11 +307,21 @@ impl MemorySourceProvider {
         if let Err(e) = self.check_reachable() {
             return vec![Err(e)];
         }
+        let unlisted = self.unlisted.lock().unwrap().clone();
+        let under = |entry: &EntryRef| {
+            unlisted.as_ref().is_some_and(|dir| {
+                entry
+                    .as_str()
+                    .strip_prefix(dir.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+        };
         let mut items: Vec<_> = self
             .files
             .lock()
             .unwrap()
             .iter()
+            .filter(|(entry, _)| !under(entry))
             .map(|(entry, (contents, modified_ms))| {
                 Ok(SourceEntry {
                     entry: entry.clone(),
@@ -306,6 +330,14 @@ impl MemorySourceProvider {
                 })
             })
             .collect();
+        items.extend(
+            self.unsupported
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|name| Err(SourceError::Unsupported(name.clone()))),
+        );
+        items.extend(unlisted.map(|dir| Err(SourceError::Unlisted(dir))));
         if let Some(n) = *self.fail_after.lock().unwrap() {
             items.truncate(n);
             items.push(Err(SourceError::Unreachable(

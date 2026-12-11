@@ -1,5 +1,6 @@
 import type {
   InputAction,
+  ScanReport,
   SecretKey,
   SecretStatus,
   SettingsPatch,
@@ -29,6 +30,8 @@ export interface TvApiClient extends ApiClient {
   clearSecret(key: SecretKey): Promise<SecretStatus>;
   /** Last known state of every source; changes then arrive as `source_health` UI events. */
   getSourceHealth(): Promise<SourceStatus[]>;
+  /** Scans the source and writes the result. A failed listing writes nothing (C6). */
+  rescanSource(sourceId: string): Promise<ScanReport>;
   /** Events pushed by the backend (`UiBridge`). Returns the unsubscribe function. */
   onUiEvent(listener: (event: UiEvent) => void): () => void;
 }

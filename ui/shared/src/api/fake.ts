@@ -127,6 +127,21 @@ export function createFakeApiClient(initial: SettingsSnapshot, sources: SourceSt
       return setStatus(key, { configured: false, source: "none", state: "ok", message: undefined });
     },
     getSourceHealth: async () => structuredClone(sourceHealth),
+    // No files behind the fake: a known source scans to an empty report.
+    rescanSource: async (sourceId) => {
+      if (!sourceHealth.some((s) => s.source_id === sourceId)) {
+        throw { code: "not_found", message: `source inconnue : ${sourceId}` } as AppError;
+      }
+      return {
+        generation: 1,
+        added: 0,
+        modified: 0,
+        unchanged: 0,
+        restored: 0,
+        marked_missing: 0,
+        purged: 0,
+      };
+    },
     onUiEvent: (listener) => {
       uiListeners.add(listener);
       return () => uiListeners.delete(listener);
