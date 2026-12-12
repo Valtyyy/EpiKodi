@@ -1,0 +1,9 @@
+# Files that are not media are not recognized.
+- path: "Films/Inception (2010)/movie.nfo"
+  kind: none
+- path: "Films/Inception (2010)/movie.fr.srt"
+  kind: none
+- path: "Musique/Daft Punk/Discovery/cover.jpg"
+  kind: none
+- path: "README"
+  kind: none

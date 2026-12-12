@@ -1,0 +1,56 @@
+# Music (step 4): tags first, then the `Artist/Album/` layout.
+- path: "Musique/Daft Punk/Discovery/03 - Digital Love.flac"
+  tags: { title: "Digital Love", artist: "Daft Punk", album: "Discovery", track: 3 }
+  kind: track
+  title: "Digital Love"
+  artist: "Daft Punk"
+  album_artist: "Daft Punk"
+  album: "Discovery"
+  track: 3
+  confidence: 0.95
+- path: "Musique/Daft Punk/Discovery/03 - Digital Love.flac"
+  kind: track
+  title: "Digital Love"
+  artist: "Daft Punk"
+  album: "Discovery"
+  track: 3
+  review: false
+  confidence: 0.7
+- path: "Musique/Compilations/Now 42/07 - Song.mp3"
+  tags: { title: "Song", artist: "Singer", album_artist: "Various Artists", album: "Now 42" }
+  kind: track
+  artist: "Singer"
+  album_artist: "Various Artists"
+  track: 7
+# A library folder (`Musique/`) is no artist: one folder below it, the
+# layout names neither artist nor album.
+- path: "Musique/Discovery/01 - One More Time.mp3"
+  tags: { artist: "Daft Punk" }
+  kind: track
+  title: "One More Time"
+  artist: "Daft Punk"
+  album_artist: "Daft Punk"
+  album: null
+  review: true
+- path: "Musique/Discovery/01 - One More Time.mp3"
+  kind: track
+  title: "One More Time"
+  artist: null
+  album: null
+  review: true
+- path: "Music/Daft Punk/Discovery/01 - One More Time.mp3"
+  kind: track
+  artist: "Daft Punk"
+  album: "Discovery"
+  review: false
+- path: "song.mp3"
+  kind: track
+  title: "song"
+  album: null
+  review: true
+  confidence: 0.4
+- path: "Musique/Single.ogg"
+  tags: { title: "Single" }
+  kind: track
+  title: "Single"
+  review: true

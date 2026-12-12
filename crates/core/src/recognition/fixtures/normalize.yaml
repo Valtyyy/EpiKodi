@@ -1,0 +1,37 @@
+# Words kept before the first technical marker (step 1).
+- name: "The.Office.US.S02E01.720p.HDTV.x264-CTU"
+  tokens: [The, Office, US, S02E01]
+- name: "été film (1080p) [x265]"
+  tokens: [été, film]
+- name: "[YTS.MX] Inception (2010) [1080p]"
+  tokens: [Inception, "2010"]
+- name: "Blade Runner 2049 (2017) [2160p] [HDR]"
+  tokens: [Blade, Runner, "2049", "2017"]
+- name: "Le.Fabuleux.Destin.d'Amélie.Poulain.2001.FRENCH.1080p.BluRay"
+  tokens: [Le, Fabuleux, Destin, "d'Amélie", Poulain, "2001"]
+- name: "S.W.A.T.2017.S01E01.MULTi.1080p"
+  tokens: [S.W.A.T., "2017", S01E01]
+- name: "Spider-Man.No.Way.Home.2021.2160p.WEB-DL.DDP5.1.Atmos"
+  tokens: [Spider-Man, "No", Way, Home, "2021"]
+- name: "Movie_Name_2010_BDRip_XviD"
+  tokens: [Movie, Name, "2010"]
+- name: "Show.S01E01.H.264-GRP"
+  tokens: [Show, S01E01]
+- name: "Mission.Impossible.-.Dead.Reckoning.Part.One.2023.1080p"
+  tokens: [Mission, Impossible, "-", Dead, Reckoning, Part, One, "2023"]
+- name: "Charlotte's.Web.2006"
+  tokens: ["Charlotte's", Web, "2006"]
+- name: "Film.1920x1080"
+  tokens: [Film]
+- name: "Alien {tmdb-348} (1979) REMASTERED"
+  tokens: [Alien, "1979"]
+# Language and edition words are also title words: they only cut after a
+# year or an episode number, or right before another marker.
+- name: "The.French.Dispatch.2021.1080p"
+  tokens: [The, French, Dispatch, "2021"]
+- name: "The French Connection (1971) FRENCH"
+  tokens: [The, French, Connection, "1971"]
+- name: "The.Multi.Show.S01E01.MULTi"
+  tokens: [The, Multi, Show, S01E01]
+- name: "Movie.FRENCH.1080p"
+  tokens: [Movie]

@@ -1,0 +1,149 @@
+# Episodes (step 2). The parent folder is a hint for the season and the show.
+- path: "Séries/The Office (US)/Season 2/The.Office.US.S02E01.720p.HDTV.x264-CTU.mkv"
+  kind: episode
+  show: "The Office US"
+  season: 2
+  episode: 1
+  title: null
+  confidence: 0.95
+- path: "Séries/kaamelott - 1x02 - Le Duel.avi"
+  kind: episode
+  show: "kaamelott"
+  season: 1
+  episode: 2
+  title: "Le Duel"
+  confidence: 0.85
+- path: "Séries/Kaamelott/Saison 1/Episode 2.mkv"
+  kind: episode
+  show: "Kaamelott"
+  season: 1
+  episode: 2
+  title: null
+  review: false
+- path: "Séries/Breaking Bad/Season 03/03 - Sunset.mkv"
+  kind: episode
+  show: "Breaking Bad"
+  season: 3
+  episode: 3
+  title: "Sunset"
+  review: false
+- path: "Séries/Breaking Bad/S05/E14.mkv"
+  kind: episode
+  show: "Breaking Bad"
+  season: 5
+  episode: 14
+- path: "Séries/Kaamelott/Livre I/Kaamelott.S01E03.FRENCH.mkv"
+  kind: episode
+  show: "Kaamelott"
+  season: 1
+  episode: 3
+- path: "Séries/Kaamelott/Saison 1/S01E04.mkv"
+  kind: episode
+  show: "Kaamelott"
+  season: 1
+  episode: 4
+  confidence: 0.85
+- path: "Séries/Doctor.Who.2005.S01E01.Rose.mkv"
+  kind: episode
+  show: "Doctor Who"
+  year: 2005
+  season: 1
+  episode: 1
+  title: "Rose"
+- path: "Séries/Doctor Who (2005) - S02E03 - School Reunion.mkv"
+  kind: episode
+  show: "Doctor Who"
+  year: 2005
+  season: 2
+  episode: 3
+  title: "School Reunion"
+- path: "Séries/S.W.A.T.2017.S01E01.MULTi.1080p.WEB.mkv"
+  kind: episode
+  show: "S.W.A.T."
+  year: 2017
+  season: 1
+  episode: 1
+- path: "Séries/Show.S01E01E02.mkv"
+  kind: episode
+  show: "Show"
+  season: 1
+  episode: 1
+  episode_end: 2
+- path: "Séries/show_s1e5.mkv"
+  kind: episode
+  show: "show"
+  season: 1
+  episode: 5
+  episode_end: null
+- path: "Séries/1883.S01E01.mkv"
+  kind: episode
+  show: "1883"
+  year: null
+  season: 1
+  episode: 1
+- path: "Séries/Babylon.5.S01E01.mkv"
+  kind: episode
+  show: "Babylon 5"
+  season: 1
+  episode: 1
+- path: "Séries/Friends/S03/Friends - 3x10.mkv"
+  kind: episode
+  show: "Friends"
+  season: 3
+  episode: 10
+- path: "Séries/Mr Robot S01 E02.mkv"
+  kind: episode
+  show: "Mr Robot"
+  season: 1
+  episode: 2
+- path: "S01E02.mkv"
+  kind: episode
+  show: ""
+  season: 1
+  episode: 2
+  review: true
+- path: "Séries/Kaamelott/Episode 2.mkv"
+  kind: movie
+- path: "Séries/The.Multi.Show.S01E01.mkv"
+  kind: episode
+  show: "The Multi Show"
+  season: 1
+  episode: 1
+- path: "Séries/Doctor Who/Season 1 (2005)/01 - Rose.mkv"
+  kind: episode
+  show: "Doctor Who"
+  season: 1
+  episode: 1
+  title: "Rose"
+  review: false
+- path: "Séries/Kaamelott/Saison 2 VOSTFR/Episode 3.mkv"
+  kind: episode
+  show: "Kaamelott"
+  season: 2
+  episode: 3
+# A second number lower than the first is not a double episode.
+- path: "Séries/Show.S01E05E03.mkv"
+  kind: episode
+  show: "Show"
+  season: 1
+  episode: 5
+  episode_end: null
+- path: "Séries/Top.Gear.S2016E05.mkv"
+  kind: episode
+  show: "Top Gear"
+  season: 2016
+  episode: 5
+- path: "Séries/Friends/S03/3x10.mkv"
+  kind: episode
+  show: "Friends"
+  season: 3
+  episode: 10
+# A library folder never names a show.
+- path: "Séries/S01E02.mkv"
+  kind: episode
+  show: ""
+  review: true
+- path: "TV Shows/Saison 1/Episode 2.mkv"
+  kind: episode
+  show: ""
+  review: true

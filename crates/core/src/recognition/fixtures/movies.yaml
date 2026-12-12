@@ -1,0 +1,113 @@
+# Movies (step 3). `review` is « à vérifier » at the default threshold.
+- path: "Films/2001.A.Space.Odyssey.1968.1080p.BluRay.x264.mkv"
+  kind: movie
+  title: "2001 A Space Odyssey"
+  year: 1968
+  review: false
+- path: "Films/1917 (2019).mkv"
+  kind: movie
+  title: "1917"
+  year: 2019
+  confidence: 0.9
+- path: "Films/1917.mkv"
+  kind: movie
+  title: "1917"
+  year: null
+  review: true
+- path: "Films/Blade Runner 2049 (2017) [2160p] [HDR].mkv"
+  kind: movie
+  title: "Blade Runner 2049"
+  year: 2017
+- path: "[YTS.MX] Inception (2010) [1080p].mp4"
+  kind: movie
+  title: "Inception"
+  year: 2010
+  confidence: 0.9
+- path: "Films/Le.Fabuleux.Destin.d'Amélie.Poulain.2001.FRENCH.1080p.mkv"
+  kind: movie
+  title: "Le Fabuleux Destin d'Amélie Poulain"
+  year: 2001
+  confidence: 0.8
+- path: "Films/été film (1080p) [x265].mkv"
+  kind: movie
+  title: "été film"
+  year: null
+  review: true
+- path: "Films/Inception (2010)/movie.mkv"
+  kind: movie
+  title: "Inception"
+  year: 2010
+  review: false
+- path: "Films/Inception (2010)/Inception.mkv"
+  kind: movie
+  title: "Inception"
+  year: 2010
+- path: "Films/Nolan (2020)/Memento.mkv"
+  kind: movie
+  title: "Memento"
+  year: null
+  review: true
+- path: "Films/Mission.Impossible.-.Dead.Reckoning.Part.One.2023.2160p.WEB-DL.mkv"
+  kind: movie
+  title: "Mission Impossible - Dead Reckoning Part One"
+  year: 2023
+- path: "Films/WALL-E.2008.mkv"
+  kind: movie
+  title: "WALL-E"
+  year: 2008
+- path: "Films/Spider-Man.No.Way.Home.2021.2160p.WEB-DL.DDP5.1.Atmos.mkv"
+  kind: movie
+  title: "Spider-Man No Way Home"
+  year: 2021
+- path: "Films/Charlotte's.Web.2006.DVDRip.avi"
+  kind: movie
+  title: "Charlotte's Web"
+  year: 2006
+- path: "Films/Film.1920x1080.mkv"
+  kind: movie
+  title: "Film"
+  review: true
+- path: "Films/Alien {tmdb-348} (1979) REMASTERED.mkv"
+  kind: movie
+  title: "Alien"
+  year: 1979
+- path: "Films/[1080p].mkv"
+  kind: movie
+  title: "[1080p]"
+  review: true
+  confidence: 0.2
+- path: "Films/Up (2009).mkv"
+  kind: movie
+  title: "Up"
+  year: 2009
+- path: "Films/9 (2009).mkv"
+  kind: movie
+  title: "9"
+  review: true
+- path: "Films/The.French.Dispatch.2021.1080p.mkv"
+  kind: movie
+  title: "The French Dispatch"
+  year: 2021
+- path: "Films/The French Connection (1971).mkv"
+  kind: movie
+  title: "The French Connection"
+  year: 1971
+- path: "Films/The.Extended.Family.2012.PROPER.mkv"
+  kind: movie
+  title: "The Extended Family"
+  year: 2012
+# `NxNN` with no show name before it is not an episode.
+- path: "Films/10x10.2018.1080p.mkv"
+  kind: movie
+  title: "10x10"
+  year: 2018
+# A year after next year (corpus year: 2026) is part of the title.
+- path: "Films/Blade.Runner.2049.1080p.mkv"
+  kind: movie
+  title: "Blade Runner 2049"
+  year: null
+  review: true
+- path: "Films/Blade.Runner.2049.2017.mkv"
+  kind: movie
+  title: "Blade Runner 2049"
+  year: 2017
