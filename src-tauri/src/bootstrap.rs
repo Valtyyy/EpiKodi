@@ -3,7 +3,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use infra::{DefaultSourceProviderFactory, KeyringSecretStore, ProcessEnvironment, SystemClock};
+use infra::{
+    DefaultSourceProviderFactory, KeyringSecretStore, LoftyTagReader, ProcessEnvironment,
+    SystemClock,
+};
 use om_core::{
     AppError, Clock, CredentialStore, Environment, EventBus, HealthPolicy, InputService,
     PingService, Repositories, ScanService, SecretStore, SettingWarning, SettingsService,
@@ -103,7 +106,10 @@ async fn assemble(
         repos.sources.clone(),
         credentials.clone(),
         registry.clone(),
-        Arc::new(DefaultSourceProviderFactory::new(credentials, walk_permits)),
+        Arc::new(DefaultSourceProviderFactory::new(
+            credentials,
+            walk_permits.clone(),
+        )),
         Arc::new(SystemClock),
         settings.view(),
     );
