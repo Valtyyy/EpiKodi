@@ -5,22 +5,25 @@
 //!   come in through a channel, events go out on a `broadcast`;
 //! - mpv's wakeup callback only posts a message to that channel;
 //! - the GTK thread will only use the render API (#57), never the client API.
+//!
+//! The locale is set once, by `init_process_locale` before any thread exists;
+//! the engine only checks it.
 
 mod engine;
 mod locale;
 mod options;
 
 pub use engine::MpvEngine;
-pub use locale::ensure_c_numeric;
-pub use options::{BUILTIN_SCRIPTS_OFF, CLOSED_OPTIONS, MpvOptions};
+pub use locale::{check_c_numeric, init_process_locale};
+pub use options::{ALLOWED_EXTRA, BUILTIN_SCRIPTS_OFF, CLOSED_OPTIONS, MpvOptions};
 
 /// Why the engine could not start.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StartError {
     #[error("LC_NUMERIC vaut « {0} » au lieu de « C »")]
     Locale(String),
-    #[error("option mpv fermée, non modifiable : {0}")]
-    ClosedOption(String),
+    #[error("option mpv non autorisée : {0}")]
+    ForbiddenOption(String),
     #[error("option mpv {key}={value} refusée : {reason}")]
     Option {
         key: String,

@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 om-core = { path = "../core" }
 libmpv2.workspace = true
+libmpv2-sys.workspace = true
 libc.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true

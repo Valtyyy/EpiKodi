@@ -11,6 +11,10 @@ pub const CLOSED_OPTIONS: &[(&str, &str)] = &[
     ("input-default-bindings", "no"),
     ("input-vo-keyboard", "no"),
     ("osc", "no"),
+    // A local `.m3u`, `.cue`, `.edl` or HLS manifest may list URLs: mpv opens
+    // none of them (the lavf demuxer included), only the target it was given.
+    ("access-references", "no"),
+    ("load-unsafe-playlists", "no"),
     // Video only through the render API (ADR-0002): never a window of its own.
     ("vo", "libmpv"),
     ("hwdec", "auto-safe"),
@@ -30,11 +34,22 @@ pub const BUILTIN_SCRIPTS_OFF: &[(&str, &str)] = &[
     ("load-positioning", "no"),
 ];
 
+/// The only options `MpvOptions::extra` may set: output devices, nothing that
+/// loads a file, a script or a profile. A deny-list could never be complete
+/// (`scripts`, `include`, `input-conf`, `profile`, `script-opts`...).
+pub const ALLOWED_EXTRA: &[&str] = &[
+    "ao",
+    "audio-device",
+    "audio-channels",
+    "audio-exclusive",
+    "audio-spdif",
+];
+
 /// Startup options of the engine.
 #[derive(Debug, Clone, Default)]
 pub struct MpvOptions {
-    /// Extra options, e.g. `ao=null` in tests. Applied before the closed ones,
-    /// and may not name any of them.
+    /// Extra options, e.g. `ao=null` in tests. Only keys of `ALLOWED_EXTRA`;
+    /// applied before the closed ones anyway.
     pub extra: Vec<(String, String)>,
 }
 
@@ -45,14 +60,12 @@ impl MpvOptions {
     }
 
     pub(crate) fn check(&self) -> Result<(), StartError> {
-        let closed = |key: &str| {
-            CLOSED_OPTIONS
-                .iter()
-                .chain(BUILTIN_SCRIPTS_OFF)
-                .any(|(k, _)| *k == key)
-        };
-        match self.extra.iter().find(|(key, _)| closed(key)) {
-            Some((key, _)) => Err(StartError::ClosedOption(key.clone())),
+        match self
+            .extra
+            .iter()
+            .find(|(key, _)| !ALLOWED_EXTRA.contains(&key.as_str()))
+        {
+            Some((key, _)) => Err(StartError::ForbiddenOption(key.clone())),
             None => Ok(()),
         }
     }
@@ -63,7 +76,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_six_options_of_the_closed_configuration_are_set() {
+    fn the_options_of_the_closed_configuration_are_set() {
         for key in [
             "config",
             "load-scripts",
@@ -71,6 +84,8 @@ mod tests {
             "input-default-bindings",
             "input-vo-keyboard",
             "osc",
+            "access-references",
+            "load-unsafe-playlists",
         ] {
             assert!(CLOSED_OPTIONS.contains(&(key, "no")), "{key}=no is missing");
         }
@@ -80,11 +95,24 @@ mod tests {
     #[test]
     fn extra_options_cannot_reopen_the_configuration() {
         assert!(MpvOptions::default().with("ao", "null").check().is_ok());
-        for key in ["config", "ytdl", "vo", "load-console"] {
+        for key in [
+            "config",
+            "ytdl",
+            "vo",
+            "load-console",
+            "access-references",
+            "scripts",
+            "script",
+            "include",
+            "input-conf",
+            "profile",
+            "script-opts",
+            "",
+        ] {
             assert!(
                 matches!(
                     MpvOptions::default().with(key, "yes").check(),
-                    Err(StartError::ClosedOption(k)) if k == key
+                    Err(StartError::ForbiddenOption(k)) if k == key
                 ),
                 "{key}"
             );

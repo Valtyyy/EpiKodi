@@ -1,6 +1,6 @@
 # ADR 0002 : Composition vidéo, webview transparent sur `GtkGLArea` libmpv (plan A) avec repli plan B
 
-- **Statut :** Accepté, sous conditions de réévaluation (voir « Risques et suivi »)
+- **Statut :** Accepté, sous conditions de réévaluation (voir « Risques et suivi ») ; règle 1 remplacée par [ADR-0011](0011-locale-du-processus.md)
 - **Date :** 2026-11-12
 - **Références :** `ARCHITECTURE.md` §1 (C1), §5.1, §5.2 (risque n°1), §16 ; issues #11 (cette ADR), #10 (spike), #57 (7.2 surface vidéo), #64 (7.9 contrôles de lecture) ; [rapport du spike 2.1](../spikes/2.1-composition-video.md)
 

@@ -10,24 +10,33 @@ use tokio::sync::broadcast;
 
 /// What the engine may open: a local file or the loopback stream gateway.
 ///
-/// Built only through validating constructors: mpv never receives a URL it
-/// would resolve by itself (§5.1, no `smb://`, no extension URL, §5.3).
+/// The field is private: `file` and `loopback` are the only ways to build one,
+/// so mpv never receives a URL it would resolve by itself (§5.1, no `smb://`,
+/// no extension URL, §5.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlayTarget {
-    /// Absolute path, read directly by mpv.
-    File(PathBuf),
+pub struct PlayTarget(Target);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    /// Absolute UTF-8 path, read directly by mpv.
+    File(String),
     /// `http://127.0.0.1:<port>/<path>`, served by the stream gateway (ADR-0004).
     Loopback { port: u16, path: String },
 }
 
 impl PlayTarget {
+    /// The path must be absolute and valid UTF-8: `loadfile` takes a string,
+    /// and a lossy conversion would point mpv at a file that does not exist.
     pub fn file(path: impl Into<PathBuf>) -> Result<Self, PlayerError> {
         let path = path.into();
-        let printable = path.to_string_lossy();
-        if !path.is_absolute() || printable.contains('\0') {
-            return Err(PlayerError::InvalidTarget(printable.into_owned()));
+        match path.to_str() {
+            Some(text) if path.is_absolute() && !text.contains('\0') => {
+                Ok(Self(Target::File(text.to_owned())))
+            }
+            _ => Err(PlayerError::InvalidTarget(
+                path.to_string_lossy().into_owned(),
+            )),
         }
-        Ok(Self::File(path))
     }
 
     /// `path` is the part after the port, without the leading `/`
@@ -42,7 +51,7 @@ impl PlayTarget {
                 .all(|b| b.is_ascii_alphanumeric() || b"/-_.~".contains(&b))
             && path.split('/').all(|part| part != "..");
         if valid {
-            Ok(Self::Loopback { port, path })
+            Ok(Self(Target::Loopback { port, path }))
         } else {
             Err(PlayerError::InvalidTarget(format!("{port}/{path}")))
         }
@@ -50,9 +59,9 @@ impl PlayTarget {
 
     /// The argument given to mpv's `loadfile`.
     pub fn to_mpv_arg(&self) -> String {
-        match self {
-            Self::File(path) => path.to_string_lossy().into_owned(),
-            Self::Loopback { port, path } => format!("http://127.0.0.1:{port}/{path}"),
+        match &self.0 {
+            Target::File(path) => path.clone(),
+            Target::Loopback { port, path } => format!("http://127.0.0.1:{port}/{path}"),
         }
     }
 }
@@ -139,6 +148,20 @@ mod tests {
         assert!(PlayTarget::file("smb://nas/films/a.mkv").is_err());
         let target = PlayTarget::file("/media/films/a b.mkv").unwrap();
         assert_eq!(target.to_mpv_arg(), "/media/films/a b.mkv");
+        assert!(PlayTarget::file("/media/a\0b.mkv").is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn file_target_rejects_a_path_that_is_not_utf8() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let latin1 = OsStr::from_bytes(b"/media/Film\xe9.mkv");
+        assert!(matches!(
+            PlayTarget::file(latin1),
+            Err(PlayerError::InvalidTarget(_))
+        ));
     }
 
     #[test]

@@ -52,6 +52,8 @@ fn mpv_reads_no_user_configuration_and_runs_no_script() {
         "input-default-bindings",
         "input-vo-keyboard",
         "osc",
+        "access-references",
+        "load-unsafe-playlists",
     ] {
         assert_eq!(property(&format!("options/{option}")).unwrap(), "no");
     }

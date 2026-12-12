@@ -13,7 +13,7 @@ use om_core::{EndReason, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent};
 use tokio::sync::{broadcast, oneshot};
 
 use crate::StartError;
-use crate::locale::ensure_c_numeric;
+use crate::locale::check_c_numeric;
 use crate::options::{BUILTIN_SCRIPTS_OFF, CLOSED_OPTIONS, MpvOptions};
 
 /// `time-pos` changes on every frame; this keeps subscribers from lagging.
@@ -41,11 +41,11 @@ pub struct MpvEngine {
 }
 
 impl MpvEngine {
-    /// Restores `LC_NUMERIC=C`, then creates and initialises mpv on the `mpv`
-    /// thread. Call it after GTK is initialised (Tauri `setup`).
+    /// Checks `LC_NUMERIC=C` (set by `init_process_locale` at the start of
+    /// `main`), then creates and initialises mpv on the `mpv` thread.
     pub fn start(options: MpvOptions) -> Result<Self, StartError> {
         options.check()?;
-        ensure_c_numeric()?;
+        check_c_numeric()?;
 
         let (tx, rx) = mpsc::channel();
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
@@ -190,6 +190,20 @@ fn create(
         }
     });
     Ok(mpv)
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // libmpv2 7 frees the wakeup closure *before* `mpv_destroy`, while mpv's
+        // threads may still call it (a `time-pos` change during playback).
+        // Unregister it first: mpv sets the callback under the same lock it
+        // holds while calling it, so no call is in flight once this returns.
+        // SAFETY: `ctx` is the live handle owned by `self.mpv`, used from the
+        // `mpv` thread like every other client API call.
+        unsafe {
+            libmpv2_sys::mpv_set_wakeup_callback(self.mpv.ctx.as_ptr(), None, std::ptr::null_mut());
+        }
+    }
 }
 
 /// An mpv event copied out of mpv's buffer, which the next `wait_event` reuses.

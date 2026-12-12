@@ -2,7 +2,6 @@
 //! and no display.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::Duration;
 
 use om_core::{EndReason, PlayTarget, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent};
@@ -12,11 +11,7 @@ use tokio::sync::broadcast;
 const WAIT: Duration = Duration::from_secs(10);
 const RATE: u32 = 8_000;
 
-/// `setlocale` is not thread-safe and the tests of this file run in parallel.
-static START: Mutex<()> = Mutex::new(());
-
 fn engine() -> MpvEngine {
-    let _guard = START.lock().unwrap();
     MpvEngine::start(MpvOptions::default().with("ao", "null")).expect("mpv starts")
 }
 
@@ -114,6 +109,24 @@ async fn a_missing_file_ends_with_an_error() {
 }
 
 #[tokio::test]
+async fn a_playlist_file_is_not_followed() {
+    // A local playlist pointing at a playable local file: with
+    // `access-references=no` mpv opens neither it nor, a fortiori, a URL.
+    let dir = tempfile::tempdir().unwrap();
+    let file = wav(dir.path(), 1.0);
+    let playlist = dir.path().join("list.m3u");
+    std::fs::write(&playlist, format!("#EXTM3U\n{}\n", file.display())).unwrap();
+    let engine = engine();
+    let mut events = engine.subscribe();
+
+    engine.send(load(&playlist, None)).await.unwrap();
+    let seen = until(&mut events, |e| matches!(e, PlayerEvent::EndFile(_))).await;
+
+    assert!(!seen.contains(&PlayerEvent::FileLoaded), "{seen:?}");
+    assert_eq!(seen.last(), Some(&PlayerEvent::EndFile(EndReason::Error)));
+}
+
+#[tokio::test]
 async fn playback_resumes_at_the_start_position() {
     let dir = tempfile::tempdir().unwrap();
     let file = wav(dir.path(), 3.0);
@@ -167,4 +180,21 @@ async fn dropping_the_engine_publishes_stopped() {
     drop(engine);
     let seen = until(&mut events, |e| *e == PlayerEvent::Stopped).await;
     assert_eq!(seen.last(), Some(&PlayerEvent::Stopped));
+}
+
+#[tokio::test]
+async fn dropping_the_engine_during_playback_is_clean() {
+    // mpv's threads post `time-pos` changes while the engine shuts down: the
+    // wakeup callback must be gone before libmpv2 frees it.
+    let dir = tempfile::tempdir().unwrap();
+    let file = wav(dir.path(), 3.0);
+    for _ in 0..5 {
+        let engine = engine();
+        let mut events = engine.subscribe();
+        engine.send(load(&file, None)).await.unwrap();
+        until(&mut events, |e| matches!(e, PlayerEvent::Position(_))).await;
+        drop(engine);
+        let seen = until(&mut events, |e| *e == PlayerEvent::Stopped).await;
+        assert_eq!(seen.last(), Some(&PlayerEvent::Stopped));
+    }
 }
