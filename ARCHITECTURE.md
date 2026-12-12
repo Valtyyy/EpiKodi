@@ -386,12 +386,14 @@ Fonctions pures dans `core::recognition`, sans I/O, testées sur un corpus de ca
 | File musicale | Gérée par `PlaybackService`, jamais dans la playlist de mpv, pour garder une seule source de vérité |
 | État temps réel | `tokio::sync::watch` : un client lent saute des valeurs sans jamais être en retard |
 
-**Configuration fermée de mpv :** `config=no`, `load-scripts=no`, `ytdl=no`, `input-default-bindings=no`, `input-vo-keyboard=no`, `osc=no`. mpv ne doit lire ni la configuration de l'utilisateur ni exécuter de scripts, et il ne doit jamais résoudre lui-même des URL venues d'une extension.
+**Configuration fermée de mpv :** `config=no`, `load-scripts=no`, `ytdl=no`, `input-default-bindings=no`, `input-vo-keyboard=no`, `osc=no`, `access-references=no`, `load-unsafe-playlists=no`. mpv ne doit lire ni la configuration de l'utilisateur ni exécuter de scripts, et il ne doit jamais résoudre lui-même des URL venues d'une extension. `access-references=no` l'empêche de suivre les références d'un fichier local (`.m3u`, `.cue`, `.edl`, manifeste HLS), qui peuvent pointer vers des URL. Les options ajoutées au démarrage (`MpvOptions::extra`) se limitent à une liste autorisée (`ao`, `audio-device`, `audio-channels`, `audio-exclusive`, `audio-spdif`) : une liste d'interdits laisserait passer `scripts`, `include` ou `profile`. `load-scripts=no` ne couvre que le dossier `scripts/` : les scripts intégrés sont aussi coupés (`load-stats-overlay`, `load-console`, `load-auto-profiles`, et `load-select`, `load-commands`, `load-positioning` quand la version de mpv les connaît). Une cible de lecture (`PlayTarget`) n'est qu'un chemin absolu en UTF-8 ou une URL `http://127.0.0.1:<port>/…` de la passerelle. Son contenu est privé : ses constructeurs validants sont le seul moyen d'en créer une.
+
+**Fil `mpv` (`crates/player-mpv`) :** `MpvEngine::start` vérifie que `LC_NUMERIC` vaut `C`, puis crée mpv sur le fil `mpv`. Ce fil n'a qu'un point d'attente, un canal qui reçoit les commandes et les réveils ; le callback de réveil de mpv ne fait que poster un message dans ce canal. Avant de libérer mpv, le fil retire le callback de réveil : libmpv2 7 libère la fermeture avant `mpv_destroy`, alors que les fils de mpv peuvent encore l'appeler. Les événements partent sur un `broadcast` ; la position est limitée à 4 par seconde, et envoyée exacte à la pause, après un déplacement et en fin de fichier. La position de reprise passe par la propriété `start` avant `loadfile`, car les options par fichier de `loadfile` ont changé de place en mpv 0.38 (Ubuntu 24.04 fournit la 0.37).
 
 **Contraintes de l'API libmpv à respecter :**
 
-- `LC_NUMERIC` doit valoir `C`, sinon `mpv_create` échoue. GTK appelant `setlocale`, il faut le rétablir **après** l'initialisation de GTK.
-- Le contexte de rendu doit exister avant le chargement d'une vidéo, sinon mpv ouvre sa propre fenêtre. Il exige lui-même un contexte OpenGL actif. `PlayerEngine::load` attend donc le signal `realize` de la surface.
+- `LC_NUMERIC` doit valoir `C`, sinon `mpv_create` échoue (mpv 0.37 ; la 0.40 démarre quand même, la règle vaut pour toutes les versions). `setlocale` n'étant pas sûr entre fils, la locale est fixée en tête de `main`, avant tout fil, et `gtk::disable_setlocale` empêche GTK de la changer ([ADR-0011](docs/adr/0011-locale-du-processus.md)).
+- Le contexte de rendu doit exister avant le chargement d'une vidéo, sinon mpv ouvre sa propre fenêtre. Il exige lui-même un contexte OpenGL actif. Le chargement (`PlayerCommand::Load`) attend donc le signal `realize` de la surface.
 - Le rendu ne doit jamais attendre un appel à l'API cliente, sous peine d'interblocage. D'où le fil `mpv` dédié et une boucle GTK qui ne fait que dessiner.
 
 ### 5.2 Affichage de la vidéo : le risque n°1
@@ -1017,6 +1019,7 @@ Le suivi 1 tombe maintenant : le test vidéo et le test SMB sont à lancer immé
 | [008](docs/adr/0008-configuration-a-chaud-et-invariants.md) | Configuration à chaud, secrets en écriture seule, invariants non configurables |
 | [009](docs/adr/0009-persistance-dans-om-repo.md) | Persistance SQLite dans la crate `om-repo`, faux et suite de contrat communs |
 | [010](docs/adr/0010-identifiants-des-sources.md) | Identifiants des sources : port `CredentialStore` séparé de `SecretStore` |
+| [011](docs/adr/0011-locale-du-processus.md) | `LC_NUMERIC=C` fixé en tête de `main`, avant tout fil (remplace la règle 1 de l'ADR-002) |
 
 ## 15. Écarts avec le scaffold actuel
 

@@ -15,9 +15,10 @@ use futures_util::stream::{self, BoxStream};
 
 use crate::{
     AppError, AudioTagReader, AudioTags, Clock, CredentialRef, CredentialStore, EntryRef,
-    Environment, PlaybackLocator, ProviderCredential, SecretError, SecretKey, SecretStore,
-    SecretValue, SettingsRepository, SourceEntry, SourceError, SourceHealth, SourceKind,
-    SourceProvider, SourceProviderFactory, UiBridge, UiEvent,
+    Environment, PlaybackLocator, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent,
+    ProviderCredential, SecretError, SecretKey, SecretStore, SecretValue, SettingsRepository,
+    SourceEntry, SourceError, SourceHealth, SourceKind, SourceProvider, SourceProviderFactory,
+    UiBridge, UiEvent,
 };
 
 /// Clock that only moves when told to.
@@ -496,5 +497,78 @@ impl AudioTagReader for MemoryTagReader {
             .get(&entry.entry)
             .cloned()
             .unwrap_or_default())
+    }
+}
+
+/// `PlayerEngine` driven by the test: records every command and emits events
+/// on demand, without libmpv or GTK.
+pub struct ScriptedPlayerEngine {
+    commands: Mutex<Vec<PlayerCommand>>,
+    events: tokio::sync::broadcast::Sender<PlayerEvent>,
+    stopped: AtomicBool,
+}
+
+impl Default for ScriptedPlayerEngine {
+    fn default() -> Self {
+        Self {
+            commands: Mutex::new(Vec::new()),
+            events: tokio::sync::broadcast::channel(256).0,
+            stopped: AtomicBool::new(false),
+        }
+    }
+}
+
+impl ScriptedPlayerEngine {
+    /// Commands received so far, in order.
+    pub fn commands(&self) -> Vec<PlayerCommand> {
+        self.commands.lock().unwrap().clone()
+    }
+
+    /// Publishes an event as if the engine had produced it.
+    pub fn emit(&self, event: PlayerEvent) {
+        let _ = self.events.send(event);
+    }
+
+    /// Simulates a dead engine: `Stopped` is published, later commands fail.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.emit(PlayerEvent::Stopped);
+    }
+}
+
+#[async_trait]
+impl PlayerEngine for ScriptedPlayerEngine {
+    async fn send(&self, command: PlayerCommand) -> Result<(), PlayerError> {
+        if self.stopped.load(Ordering::SeqCst) {
+            return Err(PlayerError::EngineStopped);
+        }
+        self.commands.lock().unwrap().push(command);
+        Ok(())
+    }
+
+    fn subscribe(&self) -> tokio::sync::broadcast::Receiver<PlayerEvent> {
+        self.events.subscribe()
+    }
+}
+
+#[cfg(test)]
+mod scripted_player_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn records_commands_emits_events_and_can_die() {
+        let engine = ScriptedPlayerEngine::default();
+        let mut events = engine.subscribe();
+        engine.send(PlayerCommand::SetPaused(true)).await.unwrap();
+        engine.emit(PlayerEvent::Paused(true));
+        assert_eq!(engine.commands(), vec![PlayerCommand::SetPaused(true)]);
+        assert_eq!(events.recv().await.unwrap(), PlayerEvent::Paused(true));
+
+        engine.stop();
+        assert_eq!(events.recv().await.unwrap(), PlayerEvent::Stopped);
+        assert_eq!(
+            engine.send(PlayerCommand::Stop).await,
+            Err(PlayerError::EngineStopped)
+        );
     }
 }
