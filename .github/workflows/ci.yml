@@ -150,3 +150,50 @@ jobs:
       - run: pnpm test
 
       - run: bash scripts/check-types.sh
+
+  smb:
+    name: SMB (Samba)
+    # Only builds `infra`: no Tauri, no frontend, so no `needs: frontend`.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SAMBA_DIR: crates/infra/tests/samba
+      OM_SMB_TEST_HOST: 127.0.0.1
+      OM_SMB_TEST_PORT: 1445
+      OM_SMB_TEST_CONTAINER: om-samba-test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          # libdbus for the keyring crates `infra` links; same retry loop as setup-rust.
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"
+          for i in 1 2 3; do
+            if sudo timeout 240 apt-get $APT_OPTS update &&
+               sudo timeout 300 apt-get $APT_OPTS install -y --no-install-recommends \
+                 libdbus-1-dev pkg-config; then
+              exit 0
+            fi
+            echo "apt attempt $i failed, retrying in 15s"; sleep 15
+          done
+          exit 1
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: smb
+
+      - name: Start Samba
+        run: |
+          "$SAMBA_DIR/make-fixtures.sh"
+          docker compose -f "$SAMBA_DIR/compose.yml" up -d --build --wait
+
+      # Ignored by `pnpm test`, which stays offline. The outage tests stop and
+      # pause the container while a scan lists the share.
+      - name: SMB integration tests
+        run: cargo test -p infra --test smb_samba --test smb_outage -- --ignored
+
+      - name: Samba logs
+        if: failure()
+        run: docker compose -f "$SAMBA_DIR/compose.yml" logs

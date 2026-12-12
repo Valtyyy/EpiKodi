@@ -961,6 +961,8 @@ Versions constatées sur crates.io en novembre 2026. Elles seront fixées par `C
 
 `pnpm test` lance tout, Rust et TypeScript, sans réseau.
 
+Les tests contre un vrai Samba (`crates/infra/tests/smb_*.rs`) sont ignorés par défaut. Le job CI `SMB (Samba)` les lance contre le conteneur de `crates/infra/tests/samba`, qu'il arrête puis gèle (`docker stop`, `docker pause`) pendant qu'un scan parcourt le partage : le scan échoue sans marquer ni purger aucun fichier.
+
 | Exigence du sujet | Niveau | Comment |
 |---|---|---|
 | Reconnaissance des noms de fichiers | Unitaire | Corpus en table, avec les noms difficiles de la démo |
@@ -979,9 +981,10 @@ La force de la structure en crates apparaît ici : `core` et `remote-api` se tes
 ```mermaid
 flowchart LR
     PR[Pull request] --> Lint[fmt, clippy -D warnings,<br/>ESLint, Prettier, tsc]
-    PR --> Test[pnpm test<br/>Samba Docker]
+    PR --> Test[pnpm test]
+    PR --> Smb[Samba Docker<br/>panne simulée]
     PR --> Build[Build ui + tauri]
-    Lint & Test & Build --> Gate{Vérifications requises}
+    Lint & Test & Smb & Build --> Gate{Vérifications requises}
     Gate --> Merge[Merge sur main]
     Merge --> Package[".deb + AppImage<br/>en artefacts"]
 ```

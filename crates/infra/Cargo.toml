@@ -20,5 +20,5 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
 om-core = { path = "../core", features = ["testing"] }
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "test-util"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "test-util", "process"] }
 tempfile.workspace = true
