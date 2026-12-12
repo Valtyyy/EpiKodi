@@ -56,8 +56,13 @@ fn start_player(ui: Arc<dyn UiBridge>) -> Option<Video> {
         }
     };
     let output = engine.video_output()?;
+    let video_drawn = engine.video_drawn();
     let engine: Arc<dyn PlayerEngine> = Arc::new(engine);
-    tauri::async_runtime::spawn(om_core::report_playback_activity(engine.subscribe(), ui));
+    tauri::async_runtime::spawn(om_core::report_playback_activity(
+        engine.subscribe(),
+        video_drawn,
+        ui,
+    ));
     Some(Video { engine, output })
 }
 

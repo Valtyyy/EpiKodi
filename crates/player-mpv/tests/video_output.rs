@@ -50,6 +50,8 @@ async fn a_load_waits_for_the_renderer_then_plays_without_video_if_the_surface_i
             .any(|e| matches!(e, PlayerEvent::Error(m) if m.contains("surface"))),
         "{seen:?}"
     );
+    // No renderer ever existed: the interface must not turn transparent.
+    assert!(!*engine.video_drawn().borrow());
 }
 
 #[tokio::test]

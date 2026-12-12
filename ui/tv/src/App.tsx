@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import {
   TvApiProvider,
   formatError,
@@ -130,15 +130,33 @@ function Root() {
 /**
  * During playback the screens stay mounted but hidden, so that they come back as they
  * were; the page is then transparent over the video. The playback controls are #64.
+ *
+ * Hiding does not move focus: OK on the remote would click the invisible control that
+ * kept it (`inputHandler` acts on `activeElement`). So the screens are also `inert`,
+ * focus goes to the playback area, and comes back to that control afterwards.
  */
 function Screens() {
   const playing = usePlaybackActive();
+  const player = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (!playing) return;
+    const focused = document.activeElement;
+    const previous = focused instanceof HTMLElement && focused !== document.body ? focused : null;
+    player.current?.focus();
+    return () => {
+      if (previous?.isConnected) previous.focus();
+    };
+  }, [playing]);
+
   return (
     <>
-      <div hidden={playing}>
+      <div hidden={playing} inert={playing}>
         <Root />
       </div>
-      {playing && <main aria-label="Lecture en cours" />}
+      {playing && (
+        <main ref={player} tabIndex={-1} aria-label="Lecture en cours" className="outline-none" />
+      )}
     </>
   );
 }

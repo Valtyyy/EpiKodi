@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use libmpv2::events::{Event, PropertyData};
 use libmpv2::{Format, Mpv, mpv_end_file_reason, mpv_error};
 use om_core::{EndReason, PlayTarget, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent};
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::StartError;
 use crate::locale::check_c_numeric;
@@ -49,6 +49,7 @@ pub struct MpvEngine {
     events: broadcast::Sender<PlayerEvent>,
     /// Until `video_output` takes it.
     render_client: Mutex<Option<Arc<RenderClient>>>,
+    video_drawn: watch::Receiver<bool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -62,6 +63,7 @@ impl MpvEngine {
         let (tx, rx) = mpsc::channel();
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let (drawn_tx, video_drawn) = watch::channel(false);
         let wake = tx.clone();
         let thread_events = events.clone();
         let thread = std::thread::Builder::new()
@@ -72,7 +74,7 @@ impl MpvEngine {
                 match create(&options, wake, pending.clone()) {
                     Ok((mpv, render_client)) => {
                         let _ = ready_tx.send(Ok(render_client));
-                        Worker::new(mpv, thread_events, pending).run(rx);
+                        Worker::new(mpv, thread_events, pending, drawn_tx).run(rx);
                     }
                     Err(e) => {
                         let _ = ready_tx.send(Err(e));
@@ -86,6 +88,7 @@ impl MpvEngine {
                 tx,
                 events,
                 render_client: Mutex::new(Some(Arc::new(render_client))),
+                video_drawn,
                 thread: Some(thread),
             }),
             Ok(Err(e)) => {
@@ -120,6 +123,13 @@ impl MpvEngine {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()?;
         Some(VideoOutput::new(client, self.tx.clone()))
+    }
+
+    /// `true` while a renderer of the `VideoOutput` exists, i.e. while the
+    /// video is actually drawn. Stays `false` when the surface never got one
+    /// (no output taken, GL failure): a file then plays without video.
+    pub fn video_drawn(&self) -> watch::Receiver<bool> {
+        self.video_drawn.clone()
     }
 }
 
@@ -214,6 +224,9 @@ fn create(
         mpv.observe_property(name, format, id)
             .map_err(|e| StartError::Init(format!("{name} : {e}")))?;
     }
+    // Before the wakeup callback: returning an error once it is registered
+    // would drop `Mpv` with it still set (see `Worker::drop`).
+    let render_client = RenderClient::create(&mpv)?;
     // Called on an mpv thread: no client API call here, only wake ours up.
     // The flag coalesces bursts into a single message.
     mpv.set_wakeup_callback(move || {
@@ -221,7 +234,6 @@ fn create(
             let _ = wake.send(Msg::Wakeup);
         }
     });
-    let render_client = RenderClient::create(&mpv)?;
     Ok((mpv, render_client))
 }
 
@@ -264,6 +276,8 @@ struct Worker {
     last_position: Option<f64>,
     last_sent: Option<(Instant, f64)>,
     video: VideoGate,
+    /// Mirrors `video.renderer` for `MpvEngine::video_drawn`.
+    drawn: watch::Sender<bool>,
     /// The latest `Load` received while the gate was closed.
     deferred: Option<(PlayTarget, Option<f64>)>,
 }
@@ -284,7 +298,12 @@ impl VideoGate {
 }
 
 impl Worker {
-    fn new(mpv: Mpv, events: broadcast::Sender<PlayerEvent>, pending: Arc<AtomicBool>) -> Self {
+    fn new(
+        mpv: Mpv,
+        events: broadcast::Sender<PlayerEvent>,
+        pending: Arc<AtomicBool>,
+        drawn: watch::Sender<bool>,
+    ) -> Self {
         Self {
             mpv,
             events,
@@ -292,6 +311,7 @@ impl Worker {
             last_position: None,
             last_sent: None,
             video: VideoGate::default(),
+            drawn,
             deferred: None,
         }
     }
@@ -371,6 +391,11 @@ impl Worker {
             VideoSignal::RendererReady => self.video.renderer = true,
             VideoSignal::RendererDropped => self.video.renderer = false,
         }
+        // Before the deferred load below: whoever sees its `FileLoaded` already
+        // knows whether the video is drawn.
+        let renderer = self.video.renderer;
+        self.drawn
+            .send_if_modified(|drawn| std::mem::replace(drawn, renderer) != renderer);
         if !was_closed || self.video.closed() {
             return;
         }

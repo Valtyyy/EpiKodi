@@ -16,7 +16,8 @@ use webkit2gtk::WebViewExt;
 
 /// Rebuilds the window content as overlay. On failure the window keeps
 /// Tauri's layout and `output` is dropped: a deferred load then plays
-/// without video.
+/// without video. The same goes for any later failure to get a renderer
+/// (`video_area`): while `output` lives, the engine holds every `Load` back.
 pub fn install<R: Runtime>(window: &WebviewWindow<R>, output: VideoOutput) {
     if let Err(e) = try_install(window, output) {
         eprintln!("surface vidéo indisponible : {e}");
@@ -65,6 +66,8 @@ fn video_area(output: VideoOutput) -> gtk::GLArea {
     area.set_vexpand(true);
 
     let renderer: Rc<RefCell<Option<VideoRenderer>>> = Rc::default();
+    // Dropped as soon as no renderer can come from it any more.
+    let output = Rc::new(RefCell::new(Some(output)));
     // mpv's update callback only wakes this up; bursts collapse into one
     // permit (ADR-0002 rule 4).
     let redraw = Arc::new(Notify::new());
@@ -84,20 +87,29 @@ fn video_area(output: VideoOutput) -> gtk::GLArea {
 
     {
         let renderer = renderer.clone();
+        let output = output.clone();
         area.connect_realize(move |area| {
             area.make_current();
             if let Some(e) = area.error() {
                 eprintln!("contexte GL de la surface vidéo : {e}");
+                output.borrow_mut().take();
                 return;
             }
             let redraw = redraw.clone();
-            // SAFETY: the GL context of `area` was just made current; the
-            // display pointer comes from the live default GDK display.
-            let created =
-                unsafe { output.create_renderer(native_display(), move || redraw.notify_one()) };
+            let created = match output.borrow().as_ref() {
+                // SAFETY: the GL context of `area` was just made current; the
+                // display pointer comes from the live default GDK display.
+                Some(output) => unsafe {
+                    output.create_renderer(native_display(), move || redraw.notify_one())
+                },
+                None => return,
+            };
             match created {
                 Ok(created) => *renderer.borrow_mut() = Some(created),
-                Err(e) => eprintln!("{e}"),
+                Err(e) => {
+                    eprintln!("{e}");
+                    output.borrow_mut().take();
+                }
             }
         });
     }
@@ -107,6 +119,10 @@ fn video_area(output: VideoOutput) -> gtk::GLArea {
             // The render context is freed with the GL context current.
             area.make_current();
             renderer.borrow_mut().take();
+            // This layout never realizes the area twice (unrealize means the
+            // window is going away): without the output too, a later `Load`
+            // would wait for a renderer that never comes.
+            output.borrow_mut().take();
         });
     }
     area.connect_render(move |area, _| {
