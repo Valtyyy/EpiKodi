@@ -1,11 +1,14 @@
 import type {
+  ConnectionTest,
   InputAction,
   ScanReport,
   SecretKey,
   SecretStatus,
   SettingsPatch,
   SettingsSnapshot,
+  SourceDraft,
   SourceStatus,
+  SourceView,
   UiEvent,
 } from "../index";
 
@@ -32,6 +35,19 @@ export interface TvApiClient extends ApiClient {
   getSourceHealth(): Promise<SourceStatus[]>;
   /** Scans the source and writes the result. A failed listing writes nothing (C6). */
   rescanSource(sourceId: string): Promise<ScanReport>;
+  /** Every source with its last known health. Never contacts a source. */
+  listSources(): Promise<SourceView[]>;
+  /**
+   * Tests the form as typed, before saving. Only an invalid field rejects: a source that
+   * does not answer resolves as `unverified`, which never prevents saving.
+   * `password` is write-only (C7); without it, an edited source uses its stored one.
+   */
+  testSource(draft: SourceDraft, password?: string, sourceId?: string): Promise<ConnectionTest>;
+  createSource(draft: SourceDraft, password?: string): Promise<SourceView>;
+  /** Without `password`, the stored one is kept; a guest share clears it. */
+  updateSource(sourceId: string, draft: SourceDraft, password?: string): Promise<SourceView>;
+  /** Removes the source, its files and its stored password. */
+  deleteSource(sourceId: string): Promise<void>;
   /** Events pushed by the backend (`UiBridge`). Returns the unsubscribe function. */
   onUiEvent(listener: (event: UiEvent) => void): () => void;
 }

@@ -1,7 +1,7 @@
-import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useId, type KeyboardEvent, type ReactNode } from "react";
 import type { AppError, GridItemProps, SettingEntry, SettingValue } from "@om/shared";
 import { FieldError, controlClass } from "../components";
-import { KeyboardDialog } from "./KeyboardDialog";
+import { KeyboardTextButton } from "./KeyboardTextButton";
 import { APPLY_LABEL } from "./labels";
 
 export interface FieldProps {
@@ -131,38 +131,20 @@ function ChoiceControl({ entry, onCommit, gridProps, locked, ...a }: ControlProp
 }
 
 function TextControl({ entry, onCommit, gridProps, locked, ...a }: ControlProps) {
-  const [editing, setEditing] = useState(false);
   if (entry.descriptor.kind.type !== "text" || entry.value.type !== "text") return null;
-  const { max_len } = entry.descriptor.kind;
-  const current = entry.value.value;
   return (
-    <>
-      <button
-        type="button"
-        aria-labelledby={`${a.labelId} ${a.id}-value`}
-        aria-describedby={a.describedBy}
-        aria-invalid={a.invalid || undefined}
-        aria-disabled={locked || undefined}
-        aria-haspopup="dialog"
-        className={controlClass}
-        onClick={() => !locked && setEditing(true)}
-        {...gridProps}
-      >
-        <span id={`${a.id}-value`}>{current === "" ? "Vide" : current}</span>
-      </button>
-      {editing && (
-        <KeyboardDialog
-          label={entry.descriptor.label}
-          initialValue={current}
-          maxLength={max_len}
-          onCancel={() => setEditing(false)}
-          onSubmit={(value) => {
-            setEditing(false);
-            onCommit({ type: "text", value });
-          }}
-        />
-      )}
-    </>
+    <KeyboardTextButton
+      id={a.id}
+      labelId={a.labelId}
+      label={entry.descriptor.label}
+      value={entry.value.value}
+      describedBy={a.describedBy}
+      invalid={a.invalid}
+      locked={locked}
+      maxLength={entry.descriptor.kind.max_len}
+      gridProps={gridProps}
+      onCommit={(value) => onCommit({ type: "text", value })}
+    />
   );
 }
 

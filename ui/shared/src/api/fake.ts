@@ -1,12 +1,15 @@
 import type {
   AppError,
+  ConnectionTest,
   InputAction,
   SecretKey,
   SecretStatus,
   SettingEntry,
   SettingValue,
   SettingsSnapshot,
+  SourceDraft,
   SourceStatus,
+  SourceView,
   UiEvent,
 } from "../index";
 import type { TvApiClient } from "./client";
@@ -49,13 +52,96 @@ function validate(entry: SettingEntry, value: SettingValue): AppError | null {
 }
 
 /**
+ * Field checks of `SourceService` (crates/core/src/source_service.rs), only the cases the
+ * component tests exercise. Rust stays the source of truth.
+ */
+function validateSource(draft: SourceDraft): AppError | null {
+  if (draft.name.trim() === "") {
+    return invalid("name", "Nom manquant.", "Donnez un nom à la source, par exemple « Films ».");
+  }
+  const s = draft.settings;
+  if (s.kind === "local") {
+    const path = s.path.trim();
+    if (!path.startsWith("/")) {
+      const example = "Saisissez le chemin complet du dossier, par exemple /media/films.";
+      return invalid("path", path === "" ? "Chemin manquant." : "Chemin relatif.", example);
+    }
+    return null;
+  }
+  if (s.host.trim() === "") {
+    return invalid(
+      "host",
+      "Hôte manquant.",
+      "Saisissez le nom ou l'adresse IP du serveur, par exemple nas.local ou 192.168.1.10.",
+    );
+  }
+  const port = s.port.trim();
+  if (port !== "" && !(/^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535)) {
+    return invalid(
+      "port",
+      "Port invalide.",
+      "Un nombre entre 1 et 65535. Laissez vide pour 445, le port SMB standard.",
+    );
+  }
+  if (s.share.trim() === "") {
+    return invalid(
+      "share",
+      "Partage manquant.",
+      "Saisissez le nom du partage seul, par exemple Media. Un sous-dossier va dans Dossier.",
+    );
+  }
+  if (s.domain.trim() !== "" && s.user.trim() === "") {
+    return invalid(
+      "domain",
+      "Domaine sans utilisateur.",
+      "Videz le domaine, ou saisissez aussi un utilisateur.",
+    );
+  }
+  return null;
+}
+
+const PASSWORD_HINT = "Saisissez le mot de passe, ou videz l'utilisateur pour un accès invité.";
+const missingPassword = () => invalid("password", "Mot de passe manquant.", PASSWORD_HINT);
+
+const authenticated = (draft: SourceDraft) =>
+  draft.settings.kind === "smb" && draft.settings.user.trim() !== "";
+
+function sourceView(id: string, draft: SourceDraft, hasPassword: boolean): SourceView {
+  const s = draft.settings;
+  const settings = s.kind === "smb" ? { ...s, port: s.port.trim() || "445" } : s;
+  const label =
+    s.kind === "local"
+      ? s.path.trim()
+      : [`\\\\${s.host.trim()}`, s.share.trim(), ...s.folder.split("/").filter(Boolean)].join("\\");
+  return {
+    id,
+    name: draft.name.trim(),
+    source_type: s.kind,
+    settings,
+    location_label: label,
+    has_password: hasPassword,
+    health: null,
+    last_scan_at_ms: null,
+    editable: true,
+  };
+}
+
+/**
  * In-memory TvApiClient (hence also an ApiClient) mimicking the Rust semantics (bounds,
  * env locks, write-only secrets) closely enough for component tests. Secret values are kept in a private
  * map for inspection by tests only and are never part of any returned object.
  */
-export function createFakeApiClient(initial: SettingsSnapshot, sources: SourceStatus[] = []) {
+export function createFakeApiClient(
+  initial: SettingsSnapshot,
+  sources: SourceStatus[] = [],
+  views: SourceView[] = [],
+) {
   const snapshot: SettingsSnapshot = structuredClone(initial);
   const sourceHealth: SourceStatus[] = structuredClone(sources);
+  const sourceViews: SourceView[] = structuredClone(views);
+  const sourcePasswords = new Map<string, string>();
+  let connectionTest: ConnectionTest = { status: "online", message: "Connexion réussie." };
+  let nextSourceId = 1;
   const secretValues = new Map<SecretKey, string>();
   const uiListeners = new Set<(event: UiEvent) => void>();
   const inputs: InputAction[] = [];
@@ -75,8 +161,32 @@ export function createFakeApiClient(initial: SettingsSnapshot, sources: SourceSt
     return null;
   };
 
+  const withHealth = (view: SourceView): SourceView => ({
+    ...structuredClone(view),
+    health: sourceHealth.find((h) => h.source_id === view.id)?.health ?? null,
+  });
+  // A seeded view with `has_password` stands for a password stored before the test.
+  const hasStoredPassword = (id: string) =>
+    sourcePasswords.has(id) || sourceViews.some((v) => v.id === id && v.has_password);
+  const findSource = (id: string) => {
+    const view = sourceViews.find((v) => v.id === id);
+    if (!view) throw { code: "not_found", message: `Source introuvable : ${id}` } as AppError;
+    return view;
+  };
+  const checkPassword = (draft: SourceDraft, password: string | undefined, stored: boolean) => {
+    if (!authenticated(draft)) return;
+    if (password !== undefined && password.trim() === "") {
+      throw invalid("password", "Mot de passe vide.", PASSWORD_HINT);
+    }
+    if (password === undefined && !stored) throw missingPassword();
+  };
+
   const client: TvApiClient & {
     _secretValue(key: SecretKey): string | undefined;
+    /** Password stored for a source, for tests only: never returned by the client. */
+    _sourcePassword(sourceId: string): string | undefined;
+    /** What the next `testSource` calls resolve with, once the draft is valid. */
+    _setConnectionTest(result: ConnectionTest): void;
     /** Actions received by `sendInput`, oldest first. */
     _inputs(): InputAction[];
     /** Plays the backend's part: sends an event as `UiBridge` would (a `source_health`
@@ -142,11 +252,63 @@ export function createFakeApiClient(initial: SettingsSnapshot, sources: SourceSt
         purged: 0,
       };
     },
+    listSources: async () =>
+      sourceViews
+        .map(withHealth)
+        .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)),
+    testSource: async (draft, password, sourceId) => {
+      const err = validateSource(draft);
+      if (err) throw err;
+      const stored = sourceId !== undefined && hasStoredPassword(sourceId);
+      checkPassword(draft, password, stored);
+      return structuredClone(connectionTest);
+    },
+    createSource: async (draft, password) => {
+      const err = validateSource(draft);
+      if (err) throw err;
+      checkPassword(draft, password, false);
+      const id = `source-${nextSourceId++}`;
+      if (authenticated(draft) && password !== undefined) sourcePasswords.set(id, password);
+      const view = sourceView(id, draft, sourcePasswords.has(id));
+      sourceViews.push(view);
+      sourceHealth.push({ source_id: id, health: "online" });
+      return withHealth(view);
+    },
+    updateSource: async (sourceId, draft, password) => {
+      const current = findSource(sourceId);
+      if (current.source_type !== draft.settings.kind) {
+        throw invalid(
+          "kind",
+          "Le type d'une source ne change pas.",
+          "Supprimez la source, puis ajoutez-en une nouvelle.",
+        );
+      }
+      const err = validateSource(draft);
+      if (err) throw err;
+      const stored = hasStoredPassword(sourceId);
+      checkPassword(draft, password, stored);
+      if (!authenticated(draft)) sourcePasswords.delete(sourceId);
+      else if (password !== undefined) sourcePasswords.set(sourceId, password);
+      const view = sourceView(sourceId, draft, authenticated(draft) && (stored || !!password));
+      sourceViews[sourceViews.indexOf(current)] = view;
+      return withHealth(view);
+    },
+    deleteSource: async (sourceId) => {
+      const current = findSource(sourceId);
+      sourceViews.splice(sourceViews.indexOf(current), 1);
+      sourcePasswords.delete(sourceId);
+      const i = sourceHealth.findIndex((h) => h.source_id === sourceId);
+      if (i >= 0) sourceHealth.splice(i, 1);
+    },
     onUiEvent: (listener) => {
       uiListeners.add(listener);
       return () => uiListeners.delete(listener);
     },
     _secretValue: (key) => secretValues.get(key),
+    _sourcePassword: (sourceId) => sourcePasswords.get(sourceId),
+    _setConnectionTest: (result) => {
+      connectionTest = structuredClone(result);
+    },
     _inputs: () => [...inputs],
     _emitUiEvent: (event) => {
       if (event.type === "source_health") {

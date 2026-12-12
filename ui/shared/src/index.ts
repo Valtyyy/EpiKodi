@@ -20,6 +20,12 @@ export type { UiEvent } from "./generated/UiEvent";
 export type { SourceHealth } from "./generated/SourceHealth";
 export type { SourceStatus } from "./generated/SourceStatus";
 export type { ScanReport } from "./generated/ScanReport";
+export type { ConnectionStatus } from "./generated/ConnectionStatus";
+export type { ConnectionTest } from "./generated/ConnectionTest";
+export type { SourceDraft } from "./generated/SourceDraft";
+export type { SourceSettings } from "./generated/SourceSettings";
+export type { SourceType } from "./generated/SourceType";
+export type { SourceView } from "./generated/SourceView";
 
 export {
   useRovingGrid,

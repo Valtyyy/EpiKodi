@@ -11,8 +11,11 @@ pub mod repository;
 pub mod scan;
 pub mod secrets;
 pub mod settings;
+pub mod smb_location;
 pub mod source;
+pub mod source_factory;
 pub mod source_registry;
+pub mod source_service;
 // Fakes are test doubles only: the feature keeps them out of production builds.
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -40,8 +43,14 @@ pub use settings::{
     SettingSource, SettingValue, SettingWarning, Settings, SettingsMeta, SettingsPatch,
     SettingsRepository, SettingsService, SettingsSnapshot, SettingsView, env_var_name,
 };
+pub use smb_location::{InvalidSmbField, InvalidSmbLocation, SmbField, SmbFields, SmbLocation};
 pub use source::{
     EntryRef, PlaybackLocator, SourceEntry, SourceError, SourceHealth, SourceProvider,
 };
+pub use source_factory::{ProviderCredential, SourceProviderFactory};
 pub use source_registry::{HealthPolicy, SourceRegistry, SourceStatus};
+pub use source_service::{
+    ConnectionStatus, ConnectionTest, SourceDraft, SourceService, SourceSettings, SourceType,
+    SourceView,
+};
 pub use ui::{UiBridge, UiEvent};

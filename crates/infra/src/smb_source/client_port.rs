@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use futures_util::stream::BoxStream;
 use om_core::SecretValue;
 
-use super::location::SmbLocation;
+use om_core::SmbLocation;
 
 /// What `share_connect` receives. Guest access is `SmbLocation::is_guest`.
 #[derive(Debug)]

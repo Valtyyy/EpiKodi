@@ -8,7 +8,6 @@
 
 mod client;
 mod client_port;
-mod location;
 #[cfg(test)]
 mod tests;
 
@@ -27,7 +26,7 @@ use om_core::{
 use tokio::task::JoinSet;
 
 use client_port::{DirItem, SmbAuth, SmbConnector, SmbFailure, SmbFile, SmbShare};
-pub use location::{InvalidSmbLocation, SmbLocation};
+pub use om_core::{InvalidSmbLocation, SmbLocation};
 
 /// Every remote call: connect and logon, open, each listed item, one read (ADR-004 rule 1).
 const DEADLINE: Duration = Duration::from_secs(5);

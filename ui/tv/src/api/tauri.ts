@@ -29,6 +29,13 @@ export function createTauriApiClient(): TvApiClient {
     clearSecret: (key) => call("clear_secret", { key }),
     getSourceHealth: () => call("get_source_health"),
     rescanSource: (sourceId) => call("rescan_source", { sourceId }),
+    listSources: () => call("list_sources"),
+    // `undefined` arguments are dropped by JSON: they reach Rust as `None`.
+    testSource: (draft, password, sourceId) => call("test_source", { draft, password, sourceId }),
+    createSource: (draft, password) => call("create_source", { draft, password }),
+    updateSource: (sourceId, draft, password) =>
+      call("update_source", { sourceId, draft, password }),
+    deleteSource: (sourceId) => call("delete_source", { sourceId }),
     onUiEvent: (listener) => {
       // Rejects outside Tauri (`pnpm dev` in a browser): no backend, so no events.
       const unlisten = listen<UiEvent>(UI_EVENT, (e) => listener(e.payload)).catch(() => undefined);

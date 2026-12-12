@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 use super::client_port::{
     DirItem, DirStream, SmbAuth, SmbConnector, SmbFailure, SmbFile, SmbShare,
 };
-use super::location::SmbLocation;
+use om_core::SmbLocation;
 
 /// Items buffered between the listing task and the provider.
 const LIST_CHANNEL: usize = 128;

@@ -17,7 +17,7 @@ export const wizardSteps: WizardStep[] = [
     id: "source",
     title: "Ajouter une source",
     description: "Où se trouvent vos médias",
-    rows: [],
+    rows: [1],
     Component: SourceStep,
   },
   {

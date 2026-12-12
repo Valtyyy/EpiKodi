@@ -371,12 +371,18 @@ fn ensure_plain_update(key: &str) -> Result<(), AppError> {
     }
 }
 
-fn secret_app_error(e: SecretError) -> AppError {
+/// A keyring failure as an `AppError`, the same codes for settings secrets and
+/// source credentials. Callers add their own suggestion.
+pub(crate) fn keyring_app_error(e: SecretError) -> AppError {
     let code = match e {
         SecretError::Locked => "secret_keyring_locked",
         SecretError::Unavailable(_) => "secret_keyring_unavailable",
     };
     AppError::new(code, e.to_string())
+}
+
+fn secret_app_error(e: SecretError) -> AppError {
+    keyring_app_error(e)
         .with_suggestion("La variable d'environnement reste possible sans trousseau.")
 }
 

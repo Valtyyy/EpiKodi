@@ -10,3 +10,4 @@ export type { FieldErrorProps } from "./FieldError";
 export type { DialogProps } from "./Dialog";
 export { List } from "./List";
 export type { ListProps } from "./List";
+export { joinIds } from "./ids";
