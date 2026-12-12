@@ -1,0 +1,17 @@
+# Samba test server for the SMB integration tests.
+#   share "secure": NTLM, user tester / secret, guest refused
+#   share "public": guest ok (map to guest = Bad User)
+# The outage tests stop and pause this container by name (OM_SMB_TEST_CONTAINER).
+name: om-samba-test
+services:
+  samba:
+    build: .
+    container_name: om-samba-test
+    ports: ["127.0.0.1:1445:445"] # loopback only: known password and a guest share
+    volumes: ["./fixtures:/data:ro"]
+    healthcheck:
+      # bash is in debian-slim; no SMB client is needed to know smbd listens.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/445"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
