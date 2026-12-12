@@ -23,3 +23,9 @@ html,
 body {
   @apply bg-surface text-tv-md text-content;
 }
+
+/* The video is drawn under the transparent webview (ADR-0002, plan A). */
+html[data-playback="active"],
+html[data-playback="active"] body {
+  background: transparent;
+}

@@ -46,6 +46,12 @@ pnpm install
 pnpm tauri dev
 ```
 
+Pour essayer la surface vidéo avant l'écran de lecture, une vidéo peut être chargée au démarrage (builds de développement uniquement, chemin absolu) ; F11 bascule le plein écran :
+
+```bash
+OPEN_MOSAIK_DEV_PLAY=/chemin/absolu/video.mp4 pnpm tauri dev
+```
+
 ## Build
 
 ```bash

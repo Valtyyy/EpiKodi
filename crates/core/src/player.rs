@@ -4,9 +4,12 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use tokio::sync::broadcast;
+
+use crate::{UiBridge, UiEvent};
 
 /// What the engine may open: a local file or the loopback stream gateway.
 ///
@@ -138,9 +141,63 @@ pub trait PlayerEngine: Send + Sync {
     fn subscribe(&self) -> broadcast::Receiver<PlayerEvent>;
 }
 
+/// Tells the TV interface when a file is open, so that it turns transparent
+/// over the video. Runs until the engine is gone.
+pub async fn report_playback_activity(
+    mut events: broadcast::Receiver<PlayerEvent>,
+    ui: Arc<dyn UiBridge>,
+) {
+    let mut active = false;
+    loop {
+        let now = match events.recv().await {
+            Ok(PlayerEvent::FileLoaded) => true,
+            Ok(PlayerEvent::EndFile(_) | PlayerEvent::Stopped) => false,
+            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => break,
+        };
+        if now != active {
+            active = now;
+            ui.send(UiEvent::Playback { active });
+        }
+    }
+    if active {
+        ui.send(UiEvent::Playback { active: false });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::RecordingUiBridge;
+
+    #[tokio::test]
+    async fn playback_activity_follows_the_open_file() {
+        let (tx, rx) = broadcast::channel(16);
+        let ui = Arc::new(RecordingUiBridge::default());
+        let relay = tokio::spawn(report_playback_activity(rx, ui.clone()));
+        for event in [
+            PlayerEvent::FileLoaded,
+            PlayerEvent::Position(1.0),
+            PlayerEvent::EndFile(EndReason::Eof),
+            PlayerEvent::EndFile(EndReason::Stop),
+            PlayerEvent::FileLoaded,
+            PlayerEvent::FileLoaded,
+            PlayerEvent::Stopped,
+        ] {
+            tx.send(event).unwrap();
+        }
+        drop(tx);
+        relay.await.unwrap();
+        assert_eq!(
+            ui.events(),
+            vec![
+                UiEvent::Playback { active: true },
+                UiEvent::Playback { active: false },
+                UiEvent::Playback { active: true },
+                UiEvent::Playback { active: false },
+            ]
+        );
+    }
 
     #[test]
     fn file_target_must_be_absolute() {

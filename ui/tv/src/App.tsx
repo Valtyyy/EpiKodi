@@ -6,6 +6,7 @@ import {
   type SettingsSnapshot,
   type TvApiClient,
 } from "@om/shared";
+import { usePlaybackActive } from "./api/playback";
 import { useSettings } from "./api/settings";
 import { createTauriApiClient } from "./api/tauri";
 import { AnnouncerProvider, controlClass } from "./components";
@@ -126,12 +127,28 @@ function Root() {
   return <Home />;
 }
 
+/**
+ * During playback the screens stay mounted but hidden, so that they come back as they
+ * were; the page is then transparent over the video. The playback controls are #64.
+ */
+function Screens() {
+  const playing = usePlaybackActive();
+  return (
+    <>
+      <div hidden={playing}>
+        <Root />
+      </div>
+      {playing && <main aria-label="Lecture en cours" />}
+    </>
+  );
+}
+
 function App({ client = tauriClient }: { client?: TvApiClient }) {
   return (
     <TvApiProvider client={client}>
       <TvInput>
         <AnnouncerProvider>
-          <Root />
+          <Screens />
         </AnnouncerProvider>
       </TvInput>
     </TvApiProvider>

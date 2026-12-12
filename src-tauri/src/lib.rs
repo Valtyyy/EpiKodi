@@ -1,6 +1,8 @@
 mod bootstrap;
 mod commands;
 mod ui_bridge;
+#[cfg(target_os = "linux")]
+mod video_surface;
 
 use om_core::{ScanService, SettingsService, SourceRegistry};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -16,7 +18,7 @@ pub fn run() {
             // Services first, window after: the window only appears once every
             // service is available in state.
             let data_dir = app.path().app_data_dir()?;
-            let services = tauri::async_runtime::block_on(bootstrap::build_for_app(
+            let (services, video) = tauri::async_runtime::block_on(bootstrap::build_for_app(
                 &data_dir,
                 app.handle().clone(),
             ))
@@ -35,7 +37,12 @@ pub fn run() {
                     .decorations(view.current().window_decorations)
                     .inner_size(1280.0, 720.0)
                     .min_inner_size(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+                    // The video is drawn under the webview (ADR-0002 rule 7).
+                    .transparent(true)
                     .build()?;
+            if let Some(video) = video {
+                show_video(&window, video);
+            }
 
             // Hot-apply `interface.window_decorations`: no restart needed (C7).
             tauri::async_runtime::spawn(async move {
@@ -66,7 +73,47 @@ pub fn run() {
             commands::sources::create_source,
             commands::sources::update_source,
             commands::sources::delete_source,
+            commands::window::toggle_fullscreen,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+fn show_video<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, video: bootstrap::Video) {
+    let bootstrap::Video { engine, output } = video;
+    // Tauri state keeps the engine alive for the whole run: dropping its last
+    // reference stops the `mpv` thread. `PlaybackService` (#58) will take it from here.
+    window.manage(engine.clone());
+    #[cfg(target_os = "linux")]
+    video_surface::install(window, output);
+    #[cfg(not(target_os = "linux"))]
+    let _ = output;
+
+    // Development only, until `PlaybackService` (#58) and the playback screen
+    // (#64): the load waits for the surface's render context in the engine.
+    #[cfg(debug_assertions)]
+    if let Ok(path) = std::env::var("OPEN_MOSAIK_DEV_PLAY") {
+        let mut events = engine.subscribe();
+        tauri::async_runtime::spawn(async move {
+            while let Ok(event) = events.recv().await {
+                if let om_core::PlayerEvent::Error(message) = event {
+                    eprintln!("OPEN_MOSAIK_DEV_PLAY : {message}");
+                }
+            }
+        });
+        tauri::async_runtime::spawn(async move {
+            let command =
+                om_core::PlayTarget::file(path).map(|target| om_core::PlayerCommand::Load {
+                    target,
+                    start_s: None,
+                });
+            let result = match command {
+                Ok(command) => engine.send(command).await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = result {
+                eprintln!("OPEN_MOSAIK_DEV_PLAY : {e}");
+            }
+        });
+    }
 }
