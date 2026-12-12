@@ -37,3 +37,7 @@ spikes/**/gen/
 
 # TypeScript incremental build output (tsc -b / composite projects)
 *.tsbuildinfo
+
+# Local deploy keys (never commit)
+mirror_key
+mirror_key.pub

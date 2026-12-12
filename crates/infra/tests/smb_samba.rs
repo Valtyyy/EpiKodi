@@ -1,14 +1,14 @@
-//! `SmbSourceProvider` against a real Samba server, with the shares of spike
-//! 2.3 (`secure`: tester / secret, `public`: guest). Pins the `/GUEST` logon
+//! `SmbSourceProvider` against a real Samba server, the one of `tests/samba`
+//! (`secure`: tester / secret, `public`: guest). Pins the `/GUEST` logon
 //! (ADR-004 rule 4), which comes from the crate's tests, not its docs.
 //!
-//! Needs a server, so ignored by default:
+//! Needs a server, so ignored by default; the CI job `SMB (Samba)` runs it:
 //! ```text
-//! (cd spikes/smb && scripts/make-fixtures.sh && docker compose up -d --build)
+//! crates/infra/tests/samba/make-fixtures.sh
+//! docker compose -f crates/infra/tests/samba/compose.yml up -d --build --wait
 //! OM_SMB_TEST_HOST=127.0.0.1 OM_SMB_TEST_PORT=1445 \
 //!     cargo test -p infra --test smb_samba -- --ignored
 //! ```
-//! CI wiring is #44.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -54,7 +54,7 @@ fn names(entries: &[SourceEntry]) -> BTreeSet<String> {
 }
 
 #[tokio::test]
-#[ignore = "needs the Samba server of spike 2.3"]
+#[ignore = "needs the Samba test server (tests/samba)"]
 async fn ntlm_and_guest_list_the_same_files() {
     let secure = provider(&format!("smb://tester@{}/secure", server()), Some("secret"));
     let public = provider(&format!("smb://{}/public", server()), None);
@@ -72,7 +72,7 @@ async fn ntlm_and_guest_list_the_same_files() {
 }
 
 #[tokio::test]
-#[ignore = "needs the Samba server of spike 2.3"]
+#[ignore = "needs the Samba test server (tests/samba)"]
 async fn reads_a_file_through_the_gateway_contract() {
     let p = provider(&format!("smb://tester@{}/secure", server()), Some("secret"));
     let file = files(&p)
@@ -98,7 +98,7 @@ async fn reads_a_file_through_the_gateway_contract() {
 }
 
 #[tokio::test]
-#[ignore = "needs the Samba server of spike 2.3"]
+#[ignore = "needs the Samba test server (tests/samba)"]
 async fn wrong_password_and_guest_on_secure_are_refused_credentials() {
     let wrong = provider(&format!("smb://tester@{}/secure", server()), Some("wrong"));
     let items = all_items(&wrong).await;
@@ -110,7 +110,7 @@ async fn wrong_password_and_guest_on_secure_are_refused_credentials() {
 }
 
 #[tokio::test]
-#[ignore = "needs the Samba server of spike 2.3"]
+#[ignore = "needs the Samba test server (tests/samba)"]
 async fn unknown_share_is_an_outage() {
     let p = provider(&format!("smb://{}/nope", server()), None);
     let items = all_items(&p).await;

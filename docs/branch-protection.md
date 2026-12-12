@@ -12,16 +12,17 @@ Les noms ci-dessous sont ceux des jobs de `.github/workflows/ci.yml` (champ `nam
 | `Lint`               | `cargo fmt --check`, Prettier, ESLint, `tsc`                      |
 | `Clippy`             | `cargo clippy --workspace --all-targets --all-features -D warnings` |
 | `Tests + types`      | `pnpm test` (Rust + Vitest, hors ligne) puis `scripts/check-types.sh` (bindings ts-rs à jour) |
+| `SMB (Samba)`        | Tests SMB ignorés par défaut (`crates/infra/tests/smb_*.rs`) contre un conteneur Samba, dont l'arrêt et le gel du serveur en plein scan |
 | `Commitlint`         | Conventional Commits sur tous les commits de la PR                |
 
-`Clippy` et `Tests + types` dépendent de `Build frontend` (artefact `frontend-dist`). Les tests et la vérification des types partagent un seul job pour éviter un second `apt-get` et une seconde compilation.
+`Clippy` et `Tests + types` dépendent de `Build frontend` (artefact `frontend-dist`). Les tests et la vérification des types partagent un seul job pour éviter un second `apt-get` et une seconde compilation. `SMB (Samba)` ne compile que `infra`, sans Tauri ni frontend : il tourne en parallèle, sans dépendance.
 
 ## Via l'interface
 
 1. Dépôt GitHub, Settings, Branches, Add branch ruleset (ou Add classic branch protection rule).
 2. Cible : `main`.
 3. Cocher : Require a pull request before merging, Require status checks to pass, Require branches to be up to date before merging.
-4. Ajouter les cinq checks du tableau ci-dessus.
+4. Ajouter les six checks du tableau ci-dessus.
 5. Optionnel : Block force pushes, Do not allow bypassing the above settings.
 
 Un check n'apparaît dans la recherche qu'après avoir tourné au moins une fois sur le dépôt.
@@ -40,6 +41,7 @@ gh api -X PUT repos/OWNER/REPO/branches/main/protection --input - <<'JSON'
       "Lint",
       "Clippy",
       "Tests + types",
+      "SMB (Samba)",
       "Commitlint"
     ]
   },
