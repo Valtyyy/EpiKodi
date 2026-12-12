@@ -386,12 +386,14 @@ Fonctions pures dans `core::recognition`, sans I/O, testées sur un corpus de ca
 | File musicale | Gérée par `PlaybackService`, jamais dans la playlist de mpv, pour garder une seule source de vérité |
 | État temps réel | `tokio::sync::watch` : un client lent saute des valeurs sans jamais être en retard |
 
-**Configuration fermée de mpv :** `config=no`, `load-scripts=no`, `ytdl=no`, `input-default-bindings=no`, `input-vo-keyboard=no`, `osc=no`. mpv ne doit lire ni la configuration de l'utilisateur ni exécuter de scripts, et il ne doit jamais résoudre lui-même des URL venues d'une extension.
+**Configuration fermée de mpv :** `config=no`, `load-scripts=no`, `ytdl=no`, `input-default-bindings=no`, `input-vo-keyboard=no`, `osc=no`. mpv ne doit lire ni la configuration de l'utilisateur ni exécuter de scripts, et il ne doit jamais résoudre lui-même des URL venues d'une extension. `load-scripts=no` ne couvre que le dossier `scripts/` : les scripts intégrés sont aussi coupés (`load-stats-overlay`, `load-console`, `load-auto-profiles`, et `load-select`, `load-commands`, `load-positioning` quand la version de mpv les connaît). Une cible de lecture (`PlayTarget`) n'est qu'un chemin absolu ou une URL `http://127.0.0.1:<port>/…` de la passerelle.
+
+**Fil `mpv` (`crates/player-mpv`) :** `MpvEngine::start` rétablit `LC_NUMERIC=C`, puis crée mpv sur le fil `mpv`. Ce fil n'a qu'un point d'attente, un canal qui reçoit les commandes et les réveils ; le callback de réveil de mpv ne fait que poster un message dans ce canal. Les événements partent sur un `broadcast` ; la position est limitée à 4 par seconde, et envoyée exacte à la pause, après un déplacement et en fin de fichier. La position de reprise passe par la propriété `start` avant `loadfile`, car les options par fichier de `loadfile` ont changé de place en mpv 0.38 (Ubuntu 24.04 fournit la 0.37).
 
 **Contraintes de l'API libmpv à respecter :**
 
-- `LC_NUMERIC` doit valoir `C`, sinon `mpv_create` échoue. GTK appelant `setlocale`, il faut le rétablir **après** l'initialisation de GTK.
-- Le contexte de rendu doit exister avant le chargement d'une vidéo, sinon mpv ouvre sa propre fenêtre. Il exige lui-même un contexte OpenGL actif. `PlayerEngine::load` attend donc le signal `realize` de la surface.
+- `LC_NUMERIC` doit valoir `C`, sinon `mpv_create` échoue (mpv 0.37 ; la 0.40 démarre quand même, la règle vaut pour toutes les versions). GTK appelant `setlocale`, il faut le rétablir **après** l'initialisation de GTK.
+- Le contexte de rendu doit exister avant le chargement d'une vidéo, sinon mpv ouvre sa propre fenêtre. Il exige lui-même un contexte OpenGL actif. Le chargement (`PlayerCommand::Load`) attend donc le signal `realize` de la surface.
 - Le rendu ne doit jamais attendre un appel à l'API cliente, sous peine d'interblocage. D'où le fil `mpv` dédié et une boucle GTK qui ne fait que dessiner.
 
 ### 5.2 Affichage de la vidéo : le risque n°1

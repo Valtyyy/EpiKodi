@@ -1,0 +1,397 @@
+//! `MpvEngine`: libmpv driven by one dedicated thread (ARCHITECTURE §3, §5.1).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use libmpv2::events::{Event, PropertyData};
+use libmpv2::{Format, Mpv, mpv_end_file_reason, mpv_error};
+use om_core::{EndReason, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent};
+use tokio::sync::{broadcast, oneshot};
+
+use crate::StartError;
+use crate::locale::ensure_c_numeric;
+use crate::options::{BUILTIN_SCRIPTS_OFF, CLOSED_OPTIONS, MpvOptions};
+
+/// `time-pos` changes on every frame; this keeps subscribers from lagging.
+const POSITION_INTERVAL: Duration = Duration::from_millis(250);
+const EVENT_CAPACITY: usize = 256;
+
+const OBS_TIME_POS: u64 = 1;
+const OBS_DURATION: u64 = 2;
+const OBS_PAUSE: u64 = 3;
+
+enum Msg {
+    Command(PlayerCommand, oneshot::Sender<Result<(), PlayerError>>),
+    Property(String, oneshot::Sender<Result<String, PlayerError>>),
+    /// Sent by mpv's wakeup callback: events are waiting.
+    Wakeup,
+    Quit,
+}
+
+/// libmpv behind `PlayerEngine`. Only the `mpv` thread calls the client API:
+/// callers talk to it through a channel and never block on mpv.
+pub struct MpvEngine {
+    tx: mpsc::Sender<Msg>,
+    events: broadcast::Sender<PlayerEvent>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl MpvEngine {
+    /// Restores `LC_NUMERIC=C`, then creates and initialises mpv on the `mpv`
+    /// thread. Call it after GTK is initialised (Tauri `setup`).
+    pub fn start(options: MpvOptions) -> Result<Self, StartError> {
+        options.check()?;
+        ensure_c_numeric()?;
+
+        let (tx, rx) = mpsc::channel();
+        let (events, _) = broadcast::channel(EVENT_CAPACITY);
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let wake = tx.clone();
+        let thread_events = events.clone();
+        let thread = std::thread::Builder::new()
+            .name("mpv".into())
+            .spawn(move || {
+                let _stopped = StoppedOnExit(thread_events.clone());
+                let pending = Arc::new(AtomicBool::new(false));
+                match create(&options, wake, pending.clone()) {
+                    Ok(mpv) => {
+                        let _ = ready_tx.send(Ok(()));
+                        Worker::new(mpv, thread_events, pending).run(rx);
+                    }
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                    }
+                }
+            })
+            .map_err(|e| StartError::Thread(e.to_string()))?;
+
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                tx,
+                events,
+                thread: Some(thread),
+            }),
+            Ok(Err(e)) => {
+                let _ = thread.join();
+                Err(e)
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err(StartError::Thread(
+                    "le fil mpv s'est arrêté au démarrage".into(),
+                ))
+            }
+        }
+    }
+
+    /// Reads any mpv property as a string, through the `mpv` thread.
+    /// For diagnostics and tests; services use the `PlayerEngine` port.
+    pub async fn property(&self, name: &str) -> Result<String, PlayerError> {
+        let (reply, answer) = oneshot::channel();
+        self.tx
+            .send(Msg::Property(name.into(), reply))
+            .map_err(|_| PlayerError::EngineStopped)?;
+        answer.await.map_err(|_| PlayerError::EngineStopped)?
+    }
+}
+
+#[async_trait]
+impl PlayerEngine for MpvEngine {
+    async fn send(&self, command: PlayerCommand) -> Result<(), PlayerError> {
+        let (reply, answer) = oneshot::channel();
+        self.tx
+            .send(Msg::Command(command, reply))
+            .map_err(|_| PlayerError::EngineStopped)?;
+        answer.await.map_err(|_| PlayerError::EngineStopped)?
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<PlayerEvent> {
+        self.events.subscribe()
+    }
+}
+
+impl Drop for MpvEngine {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Msg::Quit);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Publishes `Stopped` when the `mpv` thread ends, panic included.
+struct StoppedOnExit(broadcast::Sender<PlayerEvent>);
+
+impl Drop for StoppedOnExit {
+    fn drop(&mut self) {
+        let _ = self.0.send(PlayerEvent::Stopped);
+    }
+}
+
+/// Runs on the `mpv` thread.
+fn create(
+    options: &MpvOptions,
+    wake: mpsc::Sender<Msg>,
+    pending: Arc<AtomicBool>,
+) -> Result<Mpv, StartError> {
+    let mut rejected = None;
+    let result = Mpv::with_initializer(|init| {
+        let mut set = |key: &str, value: &str, optional: bool| match init.set_property(key, value) {
+            Ok(()) => Ok(()),
+            Err(libmpv2::Error::Raw(code))
+                if optional
+                    && (code == mpv_error::OptionNotFound
+                        || code == mpv_error::PropertyNotFound) =>
+            {
+                Ok(())
+            }
+            Err(e) => {
+                rejected = Some((key.to_owned(), value.to_owned(), e.to_string()));
+                Err(e)
+            }
+        };
+        // Extra first: the closed options always have the last word.
+        for (key, value) in &options.extra {
+            set(key, value, false)?;
+        }
+        for (key, value) in CLOSED_OPTIONS {
+            set(key, value, false)?;
+        }
+        for (key, value) in BUILTIN_SCRIPTS_OFF {
+            set(key, value, true)?;
+        }
+        Ok(())
+    });
+    let mut mpv = match (result, rejected) {
+        (Ok(mpv), _) => mpv,
+        (Err(_), Some((key, value, reason))) => {
+            return Err(StartError::Option { key, value, reason });
+        }
+        (Err(e), None) => return Err(StartError::Init(e.to_string())),
+    };
+
+    for (name, format, id) in [
+        ("time-pos", Format::Double, OBS_TIME_POS),
+        ("duration", Format::Double, OBS_DURATION),
+        ("pause", Format::Flag, OBS_PAUSE),
+    ] {
+        mpv.observe_property(name, format, id)
+            .map_err(|e| StartError::Init(format!("{name} : {e}")))?;
+    }
+    // Called on an mpv thread: no client API call here, only wake ours up.
+    // The flag coalesces bursts into a single message.
+    mpv.set_wakeup_callback(move || {
+        if !pending.swap(true, Ordering::AcqRel) {
+            let _ = wake.send(Msg::Wakeup);
+        }
+    });
+    Ok(mpv)
+}
+
+/// An mpv event copied out of mpv's buffer, which the next `wait_event` reuses.
+enum Incoming {
+    Shutdown,
+    FileLoaded,
+    EndFile(EndReason),
+    PlaybackRestart,
+    Position(f64),
+    Duration(f64),
+    Paused(bool),
+    Failed(String),
+    Ignored,
+}
+
+struct Worker {
+    mpv: Mpv,
+    events: broadcast::Sender<PlayerEvent>,
+    pending: Arc<AtomicBool>,
+    last_position: Option<f64>,
+    last_sent: Option<(Instant, f64)>,
+}
+
+impl Worker {
+    fn new(mpv: Mpv, events: broadcast::Sender<PlayerEvent>, pending: Arc<AtomicBool>) -> Self {
+        Self {
+            mpv,
+            events,
+            pending,
+            last_position: None,
+            last_sent: None,
+        }
+    }
+
+    /// The only blocking point of the thread: no polling interval.
+    fn run(mut self, rx: mpsc::Receiver<Msg>) {
+        while let Ok(msg) = rx.recv() {
+            match msg {
+                Msg::Command(command, reply) => {
+                    let _ = reply.send(self.apply(command));
+                }
+                Msg::Property(name, reply) => {
+                    let value = self
+                        .mpv
+                        .get_property::<String>(&name)
+                        .map_err(|e| PlayerError::Command(format!("{name} : {e}")));
+                    let _ = reply.send(value);
+                }
+                Msg::Wakeup => {
+                    if !self.drain() {
+                        return;
+                    }
+                }
+                Msg::Quit => return,
+            }
+        }
+    }
+
+    fn apply(&self, command: PlayerCommand) -> Result<(), PlayerError> {
+        let mpv = &self.mpv;
+        let result = match command {
+            PlayerCommand::Load { target, start_s } => {
+                // A property rather than `loadfile`'s per-file options: their
+                // position in the arguments changed in mpv 0.38 (new `index`),
+                // and Ubuntu 24.04 ships 0.37. Set on every load so a resume
+                // position never leaks to the next file.
+                let start = match start_s {
+                    Some(s) if s.is_finite() && s > 0.0 => s.to_string(),
+                    _ => "none".to_owned(),
+                };
+                mpv.set_property("start", start.as_str())
+                    .and_then(|()| mpv.command("loadfile", &[&target.to_mpv_arg(), "replace"]))
+            }
+            PlayerCommand::SetPaused(paused) => mpv.set_property("pause", paused),
+            PlayerCommand::Seek { position_s } => {
+                let position = finite(position_s)?.max(0.0);
+                mpv.command("seek", &[&position.to_string(), "absolute"])
+            }
+            PlayerCommand::Stop => mpv.command("stop", &[]),
+            PlayerCommand::SetVolume(volume) => {
+                mpv.set_property("volume", finite(volume)?.clamp(0.0, 100.0))
+            }
+        };
+        result.map_err(|e| PlayerError::Command(e.to_string()))
+    }
+
+    /// Empties mpv's event queue. Returns `false` once mpv shuts down.
+    fn drain(&mut self) -> bool {
+        // Cleared before reading, so an event queued meanwhile wakes us again.
+        self.pending.store(false, Ordering::Release);
+        loop {
+            let incoming = match self.mpv.wait_event(0.0) {
+                None => return true,
+                Some(event) => incoming(event),
+            };
+            match incoming {
+                Incoming::Shutdown => return false,
+                Incoming::FileLoaded => self.publish(PlayerEvent::FileLoaded),
+                Incoming::EndFile(reason) => {
+                    self.flush_position();
+                    self.publish(PlayerEvent::EndFile(reason));
+                }
+                Incoming::PlaybackRestart => self.flush_position(),
+                Incoming::Position(position) => self.position(position),
+                Incoming::Duration(duration) => self.publish(PlayerEvent::Duration(duration)),
+                Incoming::Paused(paused) => {
+                    // Resume points are saved on pause (§5.1): send the exact position.
+                    self.flush_position();
+                    self.publish(PlayerEvent::Paused(paused));
+                }
+                Incoming::Failed(message) => {
+                    // Only synchronous commands are used, so the only event that
+                    // carries an error is `end-file`: report it as one too.
+                    self.publish(PlayerEvent::Error(message));
+                    self.publish(PlayerEvent::EndFile(EndReason::Error));
+                }
+                Incoming::Ignored => {}
+            }
+        }
+    }
+
+    fn position(&mut self, position: f64) {
+        self.last_position = Some(position);
+        let due = self
+            .last_sent
+            .is_none_or(|(at, _)| at.elapsed() >= POSITION_INTERVAL);
+        if due {
+            self.send_position(position);
+        }
+    }
+
+    /// Sends the latest position if the throttle held it back.
+    fn flush_position(&mut self) {
+        if let Some(position) = self.last_position
+            && self.last_sent.is_none_or(|(_, sent)| sent != position)
+        {
+            self.send_position(position);
+        }
+    }
+
+    fn send_position(&mut self, position: f64) {
+        self.last_sent = Some((Instant::now(), position));
+        self.publish(PlayerEvent::Position(position));
+    }
+
+    fn publish(&self, event: PlayerEvent) {
+        // No subscriber yet is not an error.
+        let _ = self.events.send(event);
+    }
+}
+
+fn incoming(event: libmpv2::Result<Event<'_>>) -> Incoming {
+    match event {
+        Ok(Event::Shutdown) => Incoming::Shutdown,
+        Ok(Event::FileLoaded) => Incoming::FileLoaded,
+        Ok(Event::EndFile(reason)) => Incoming::EndFile(end_reason(reason)),
+        Ok(Event::PlaybackRestart) => Incoming::PlaybackRestart,
+        Ok(Event::PropertyChange {
+            change,
+            reply_userdata,
+            ..
+        }) => match (reply_userdata, change) {
+            (OBS_TIME_POS, PropertyData::Double(v)) => Incoming::Position(v),
+            (OBS_DURATION, PropertyData::Double(v)) => Incoming::Duration(v),
+            (OBS_PAUSE, PropertyData::Flag(v)) => Incoming::Paused(v),
+            // `None` while no file is loaded.
+            _ => Incoming::Ignored,
+        },
+        Ok(_) => Incoming::Ignored,
+        Err(e) => Incoming::Failed(describe(&e)),
+    }
+}
+
+fn end_reason(reason: libmpv2::EndFileReason) -> EndReason {
+    match reason {
+        mpv_end_file_reason::Eof => EndReason::Eof,
+        mpv_end_file_reason::Stop => EndReason::Stop,
+        mpv_end_file_reason::Quit => EndReason::Quit,
+        mpv_end_file_reason::Redirect => EndReason::Redirect,
+        _ => EndReason::Error,
+    }
+}
+
+fn describe(error: &libmpv2::Error) -> String {
+    match error {
+        libmpv2::Error::Raw(code) if *code == mpv_error::LoadingFailed => {
+            "fichier illisible".into()
+        }
+        libmpv2::Error::Raw(code) if *code == mpv_error::UnknownFormat => {
+            "format non reconnu".into()
+        }
+        libmpv2::Error::Raw(code) if *code == mpv_error::NothingToPlay => {
+            "aucune piste lisible".into()
+        }
+        other => format!("erreur mpv : {other}"),
+    }
+}
+
+fn finite(value: f64) -> Result<f64, PlayerError> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(PlayerError::Command(format!("valeur invalide : {value}")))
+    }
+}
