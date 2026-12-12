@@ -28,6 +28,10 @@ player-mpv = { path = "../crates/player-mpv" }
 remote-api = { path = "../crates/remote-api" }
 tokio = { workspace = true, features = ["sync"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Already pulled in by Tauri; only for `gtk::disable_setlocale` (see main.rs).
+gtk = "0.18"
+
 [dev-dependencies]
 om-core = { path = "../crates/core", features = ["testing"] }
 tauri = { version = "2", features = ["test"] }
