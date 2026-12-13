@@ -5,11 +5,16 @@ pub mod contract;
 mod library;
 mod metadata;
 mod music_metadata;
+mod playback;
 mod repositories;
 
 pub use artwork::MemoryArtworkStore;
 pub use metadata::MemoryMetadataProvider;
 pub use music_metadata::MemoryMusicMetadataProvider;
+pub use playback::{
+    CountingSource, EPISODE_DURATION_MS, EPISODE_ID, EPISODE_PATH, MOVIE_DURATION_MS, MOVIE_ID,
+    MOVIE_PATH, PlaybackFixture, ROOT, SERIES_NAME, SOURCE_ID,
+};
 pub use repositories::MemoryRepositories;
 
 use std::collections::BTreeMap;
@@ -21,11 +26,11 @@ use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream};
 
 use crate::{
-    AppError, AudioTagReader, AudioTags, Clock, CredentialRef, CredentialStore, EntryRef,
-    Environment, LoadId, PlaybackLocator, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent,
-    ProviderCredential, SecretError, SecretKey, SecretStore, SecretValue, SettingsRepository,
-    SourceEntry, SourceError, SourceHealth, SourceKind, SourceProvider, SourceProviderFactory,
-    UiBridge, UiEvent,
+    AppError, AudioTagReader, AudioTags, Clock, CredentialRef, CredentialStore, EndReason,
+    EntryRef, Environment, LoadId, PlaybackLocator, PlayerCommand, PlayerEngine, PlayerError,
+    PlayerEvent, ProviderCredential, SecretError, SecretKey, SecretStore, SecretValue,
+    SettingsRepository, SourceEntry, SourceError, SourceHealth, SourceKind, SourceProvider,
+    SourceProviderFactory, UiBridge, UiEvent,
 };
 
 /// Clock that only moves when told to.
@@ -507,6 +512,9 @@ impl AudioTagReader for MemoryTagReader {
     }
 }
 
+/// Length of a file `open_current` opens: the scripted movie's.
+pub const DEFAULT_DURATION_S: f64 = 7_000.0;
+
 /// `PlayerEngine` driven by the test: records every command and emits events
 /// on demand, without libmpv or GTK. Like the real engine, events about a
 /// file carry the `LoadId` of the `Load` that opened it: `loads` gives them.
@@ -514,6 +522,8 @@ pub struct ScriptedPlayerEngine {
     commands: Mutex<Vec<PlayerCommand>>,
     events: tokio::sync::broadcast::Sender<PlayerEvent>,
     stopped: AtomicBool,
+    /// Duration answered with `FileLoaded` to every `Load`, if set.
+    auto_open: Mutex<Option<f64>>,
 }
 
 impl Default for ScriptedPlayerEngine {
@@ -522,6 +532,7 @@ impl Default for ScriptedPlayerEngine {
             commands: Mutex::new(Vec::new()),
             events: tokio::sync::broadcast::channel(256).0,
             stopped: AtomicBool::new(false),
+            auto_open: Mutex::new(None),
         }
     }
 }
@@ -553,6 +564,51 @@ impl ScriptedPlayerEngine {
         let _ = self.events.send(event);
     }
 
+    /// The file of the latest `Load` opens, `DEFAULT_DURATION_S` long.
+    pub fn open_current(&self) {
+        self.open_current_with(DEFAULT_DURATION_S);
+    }
+
+    /// The file of the latest `Load` opens, `duration_s` long.
+    pub fn open_current_with(&self, duration_s: f64) {
+        self.emit(PlayerEvent::FileLoaded(self.last_load()));
+        self.emit(PlayerEvent::Duration(duration_s));
+    }
+
+    /// Playback reaches `seconds`.
+    pub fn advance_to(&self, seconds: f64) {
+        self.emit(PlayerEvent::Position(seconds));
+    }
+
+    /// The engine reports the pause state, as after a `SetPaused`.
+    pub fn set_paused(&self, paused: bool) {
+        self.emit(PlayerEvent::Paused(paused));
+    }
+
+    /// The file of the latest `Load` ends for `reason`.
+    pub fn finish(&self, reason: EndReason) {
+        self.emit(PlayerEvent::EndFile {
+            load: self.last_load(),
+            reason,
+            error: None,
+        });
+    }
+
+    /// The file of the latest `Load` fails, with or after opening.
+    pub fn fail(&self, message: &str) {
+        self.emit(PlayerEvent::EndFile {
+            load: self.last_load(),
+            reason: EndReason::Error,
+            error: Some(message.into()),
+        });
+    }
+
+    /// Answers every later `Load` with `FileLoaded` and a duration of
+    /// `duration_s`, like a healthy engine. `None` goes back to silence.
+    pub fn set_auto_open(&self, duration_s: Option<f64>) {
+        *self.auto_open.lock().unwrap() = duration_s;
+    }
+
     /// Simulates a dead engine: `Stopped` is published, later commands fail.
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
@@ -566,7 +622,16 @@ impl PlayerEngine for ScriptedPlayerEngine {
         if self.stopped.load(Ordering::SeqCst) {
             return Err(PlayerError::EngineStopped);
         }
+        let opened = match &command {
+            PlayerCommand::Load { load, .. } => Some(*load),
+            _ => None,
+        };
         self.commands.lock().unwrap().push(command);
+        let auto = *self.auto_open.lock().unwrap();
+        if let (Some(load), Some(duration_s)) = (opened, auto) {
+            self.emit(PlayerEvent::FileLoaded(load));
+            self.emit(PlayerEvent::Duration(duration_s));
+        }
         Ok(())
     }
 
@@ -594,5 +659,51 @@ mod scripted_player_tests {
             engine.send(PlayerCommand::Stop).await,
             Err(PlayerError::EngineStopped)
         );
+    }
+
+    #[tokio::test]
+    async fn event_helpers_carry_the_identity_of_the_last_load() {
+        let engine = ScriptedPlayerEngine::default();
+        let mut events = engine.subscribe();
+        let load = LoadId(7);
+        let target = crate::PlayTarget::file("/a.mkv").unwrap();
+        let command = PlayerCommand::Load {
+            load,
+            target,
+            start_s: None,
+        };
+        engine.send(command.clone()).await.unwrap();
+
+        engine.open_current_with(60.0);
+        engine.advance_to(1.5);
+        engine.fail("codec");
+        engine.finish(EndReason::Eof);
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            seen.push(events.recv().await.unwrap());
+        }
+        assert_eq!(
+            seen,
+            [
+                PlayerEvent::FileLoaded(load),
+                PlayerEvent::Duration(60.0),
+                PlayerEvent::Position(1.5),
+                PlayerEvent::EndFile {
+                    load,
+                    reason: EndReason::Error,
+                    error: Some("codec".into())
+                },
+                PlayerEvent::EndFile {
+                    load,
+                    reason: EndReason::Eof,
+                    error: None
+                },
+            ]
+        );
+
+        engine.set_auto_open(Some(10.0));
+        engine.send(command).await.unwrap();
+        assert_eq!(events.recv().await.unwrap(), PlayerEvent::FileLoaded(load));
+        assert_eq!(events.recv().await.unwrap(), PlayerEvent::Duration(10.0));
     }
 }
