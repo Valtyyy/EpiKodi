@@ -521,7 +521,10 @@ async fn refused_credentials_are_not_an_outage() {
         .unwrap();
     assert_eq!(
         p.locate(&entry("readme.txt")).await,
-        Ok(PlaybackLocator::Gateway(entry("readme.txt")))
+        Ok(PlaybackLocator::Gateway {
+            entry: entry("readme.txt"),
+            size: 2
+        })
     );
 }
 
@@ -564,7 +567,10 @@ async fn locate_returns_the_gateway() {
     let p = guest(&fake);
     assert_eq!(
         p.locate(&entry("Films/heat.mkv")).await,
-        Ok(PlaybackLocator::Gateway(entry("Films/heat.mkv")))
+        Ok(PlaybackLocator::Gateway {
+            entry: entry("Films/heat.mkv"),
+            size: 10
+        })
     );
     assert_eq!(
         p.locate(&entry("Films/gone.mkv")).await,

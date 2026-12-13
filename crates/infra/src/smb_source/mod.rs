@@ -429,11 +429,14 @@ impl SourceProvider for SmbSourceProvider {
 
     async fn locate(&self, entry: &EntryRef) -> Result<PlaybackLocator, SourceError> {
         let inner = &self.inner;
-        inner
+        let (_, file) = inner
             .open(entry)
             .await
             .map_err(|f| inner.file_error(f, entry))?;
-        Ok(PlaybackLocator::Gateway(entry.clone()))
+        Ok(PlaybackLocator::Gateway {
+            entry: entry.clone(),
+            size: file.len(),
+        })
     }
 
     async fn read_at(

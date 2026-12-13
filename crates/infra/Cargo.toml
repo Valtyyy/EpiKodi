@@ -26,4 +26,6 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
 om-core = { path = "../core", features = ["testing"] }
+# The stream gateway, for one Samba test: a seek is a `Range` request (#63).
+remote-api = { path = "../remote-api" }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "test-util", "process", "net", "io-util"] }

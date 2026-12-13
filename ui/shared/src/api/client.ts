@@ -95,7 +95,7 @@ export interface TvApiClient extends ApiClient {
   /**
    * Plays a work from the start. Rejects with `not_found`, `file_missing`, at once with
    * `source_unreachable` when its source is known to be down (C6), and with
-   * `smb_playback_unavailable` for a share until the stream gateway exists.
+   * `smb_playback_unavailable` for a share when the loopback stream gateway cannot listen.
    */
   play(mediaItemId: string): Promise<void>;
   /** Rejects with `not_playing` when no file is open, like `resume`, `togglePause`, `seek`. */

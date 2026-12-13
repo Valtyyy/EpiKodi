@@ -15,7 +15,7 @@ fn load(load: LoadId, path: &str) -> PlayerCommand {
     }
 }
 
-/// Stands in for #63: hands out a loopback target per entry.
+/// Stands in for the loopback gateway: hands out one fixed target.
 #[derive(Default)]
 struct StubGateway {
     closed: AtomicUsize,
@@ -31,7 +31,12 @@ fn gateway_target() -> PlayTarget {
 
 #[async_trait]
 impl StreamGateway for StubGateway {
-    async fn open(&self, _: Arc<dyn SourceProvider>, _: EntryRef) -> Result<PlayTarget, AppError> {
+    async fn open(
+        &self,
+        _: Arc<dyn SourceProvider>,
+        _: EntryRef,
+        _: u64,
+    ) -> Result<PlayTarget, AppError> {
         self.opening.notify_one();
         let _held = self.hold.lock().await;
         Ok(gateway_target())
@@ -382,6 +387,54 @@ async fn a_share_file_plays_through_the_loopback_gateway() {
 }
 
 #[tokio::test]
+async fn a_local_file_after_a_share_file_revokes_its_session() {
+    let gateway = Arc::new(StubGateway::default());
+    let f = PlaybackFixture::empty(Some(gateway.clone())).await;
+    let share = Arc::new(MemorySourceProvider::default());
+    share.put("Films/heat.mkv", b"x", 1);
+    f.seed(
+        "nas",
+        SourceKind::Smb,
+        share,
+        "m1",
+        &[("f1", "Films/heat.mkv", false)],
+    )
+    .await;
+    f.service.play("m1").await.unwrap();
+    assert!(gateway.revoked.lock().unwrap().is_empty());
+
+    f.service
+        .play_file(PlayTarget::file("/media/clip.mkv").unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(*gateway.revoked.lock().unwrap(), [gateway_target()]);
+}
+
+#[tokio::test]
+async fn stop_revokes_the_session_of_the_stopped_share_file() {
+    let gateway = Arc::new(StubGateway::default());
+    let f = PlaybackFixture::empty(Some(gateway.clone())).await;
+    let share = Arc::new(MemorySourceProvider::default());
+    share.put("Films/heat.mkv", b"x", 1);
+    f.seed(
+        "nas",
+        SourceKind::Smb,
+        share,
+        "m1",
+        &[("f1", "Films/heat.mkv", false)],
+    )
+    .await;
+    f.service.play("m1").await.unwrap();
+
+    f.service.stop().await.unwrap();
+
+    // Revoked by target, not only by `close`: a newer `play` may skip the
+    // close and then fail before opening its own session.
+    assert_eq!(*gateway.revoked.lock().unwrap(), [gateway_target()]);
+}
+
+#[tokio::test]
 async fn a_stop_during_the_gateway_open_revokes_the_new_session() {
     let gateway = Arc::new(StubGateway::default());
     let f = PlaybackFixture::empty(Some(gateway.clone())).await;
@@ -402,11 +455,18 @@ async fn a_stop_during_the_gateway_open_revokes_the_new_session() {
     });
     gateway.opening.notified().await;
 
-    // Closes nothing yet: the session is opened after it.
-    f.service.stop().await.unwrap();
+    // `stop` waits for the open in progress (both take `opening`), so it
+    // runs beside it: the session opened after the stop is revoked by the
+    // cancelled `play`, then `stop` closes the gateway.
+    let stop = tokio::spawn({
+        let service = f.service.clone();
+        async move { service.stop().await }
+    });
+    tokio::task::yield_now().await;
     drop(held);
 
     assert_eq!(play.await.unwrap().unwrap_err().code, PLAYBACK_CANCELLED);
+    stop.await.unwrap().unwrap();
     assert_eq!(*gateway.revoked.lock().unwrap(), [gateway_target()]);
     assert_eq!(f.engine.commands(), [PlayerCommand::Stop]);
     assert_eq!(f.service.state(), PlaybackState::default());

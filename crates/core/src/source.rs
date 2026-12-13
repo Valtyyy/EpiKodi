@@ -73,8 +73,11 @@ pub enum SourceHealth {
 pub enum PlaybackLocator {
     /// mpv reads the file directly.
     LocalPath(PathBuf),
-    /// mpv reads through the loopback stream gateway, which calls `read_at` (ADR-004).
-    Gateway(EntryRef),
+    /// mpv reads through the loopback stream gateway, which calls `read_at`
+    /// (ADR-004). `size` is measured by `locate` itself, not taken from the
+    /// last scan: the gateway announces it as `Content-Length`, and a stale
+    /// value would cut the file short or promise bytes that are not there.
+    Gateway { entry: EntryRef, size: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

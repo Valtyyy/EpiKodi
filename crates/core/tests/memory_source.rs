@@ -51,7 +51,10 @@ async fn reads_at_offset_and_locates_through_the_gateway() {
     assert_eq!(p.read_at(&entry, 50, &mut buf).await, Ok(0));
     assert_eq!(
         p.locate(&entry).await,
-        Ok(PlaybackLocator::Gateway(entry.clone()))
+        Ok(PlaybackLocator::Gateway {
+            entry: entry.clone(),
+            size: 11
+        })
     );
     let missing = EntryRef::new("nope.mkv").unwrap();
     assert_eq!(
