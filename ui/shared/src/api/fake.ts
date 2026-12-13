@@ -1,15 +1,20 @@
 import type {
   AppError,
   ConnectionTest,
+  EpisodeView,
   InputAction,
   MovieQuery,
   MovieView,
   Page,
+  SeasonView,
   SecretKey,
   SecretStatus,
   SettingEntry,
   SettingValue,
   SettingsSnapshot,
+  SeriesDetailView,
+  SeriesQuery,
+  SeriesView,
   SourceDraft,
   SourceStatus,
   SourceView,
@@ -181,6 +186,112 @@ function pageOfMovies(all: readonly MovieView[], query: MovieQuery): Page<MovieV
   };
 }
 
+export interface FakeSeason {
+  id: string;
+  number: number;
+  title?: string | null;
+  poster?: string | null;
+  /** In any order: the fake sorts them by number. */
+  episodes: EpisodeView[];
+}
+
+export interface FakeSeries {
+  id: string;
+  title: string;
+  year: number | null;
+  overview?: string | null;
+  poster?: string | null;
+  backdrop?: string | null;
+  seasons: FakeSeason[];
+}
+
+const notFound = (what: string, id: string): AppError => ({
+  code: "not_found",
+  message: `${what} introuvable : ${id}`,
+});
+
+/** Specials (season 0) last, like the SQL of `MediaRepository::series_detail`. */
+function orderedSeasons(series: FakeSeries): FakeSeason[] {
+  return series.seasons
+    .filter((s) => s.episodes.length > 0)
+    .sort((a, b) => Number(a.number === 0) - Number(b.number === 0) || a.number - b.number);
+}
+
+function seriesCard(series: FakeSeries): SeriesView {
+  const episodes = series.seasons.flatMap((s) => s.episodes);
+  return {
+    id: series.id,
+    title: series.title,
+    year: series.year,
+    poster: series.poster ?? null,
+    season_count: series.seasons.filter((s) => s.episodes.length > 0).length,
+    episode_count: episodes.length,
+    unwatched_count: episodes.filter((e) => !e.watched).length,
+    needs_review: episodes.some((e) => e.needs_review),
+  };
+}
+
+function seriesDetail(series: FakeSeries): SeriesDetailView {
+  const seasons = orderedSeasons(series);
+  // Watching order. An episode left off part way comes first, as in the SQL; the fake has no
+  // progress dates, so the first one left off stands for the most recent.
+  const unwatched = seasons.flatMap((season) =>
+    [...season.episodes]
+      .sort((a, b) => a.number - b.number)
+      .filter((e) => !e.watched)
+      .map((episode) => ({ season, episode })),
+  );
+  const next =
+    unwatched.find(({ episode }) => (episode.resume?.position_ms ?? 0) > 0) ?? unwatched[0];
+  const next_episode: SeriesDetailView["next_episode"] = next
+    ? { season_id: next.season.id, media_item_id: next.episode.id }
+    : null;
+  return {
+    id: series.id,
+    title: series.title,
+    year: series.year,
+    overview: series.overview ?? null,
+    poster: series.poster ?? null,
+    backdrop: series.backdrop ?? null,
+    seasons: seasons.map((s): SeasonView => ({
+      id: s.id,
+      number: s.number,
+      title: s.title ?? null,
+      poster: s.poster ?? null,
+      episode_count: s.episodes.length,
+      unwatched_count: s.episodes.filter((e) => !e.watched).length,
+    })),
+    next_episode,
+  };
+}
+
+/** Same order as `MediaRepository::list_series`: ties by title, then id. */
+function pageOfSeries(all: readonly FakeSeries[], query: SeriesQuery): Page<SeriesView> {
+  const dir = query.order === "asc" ? 1 : -1;
+  const text = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  // A series with no episode is not listed, as in the SQL.
+  const rows = all
+    .map((series, added) => ({ card: seriesCard(series), added }))
+    .filter((r) => r.card.episode_count > 0);
+  rows.sort((a, b) => {
+    const primary =
+      query.sort === "title"
+        ? dir * text(a.card.title.toLowerCase(), b.card.title.toLowerCase())
+        : dir * (a.added - b.added);
+    return (
+      primary ||
+      text(a.card.title.toLowerCase(), b.card.title.toLowerCase()) ||
+      text(a.card.id, b.card.id)
+    );
+  });
+  const limit = Math.min(Math.max(query.limit, 1), MAX_PAGE_SIZE);
+  return {
+    items: rows.slice(query.offset, query.offset + limit).map((r) => r.card),
+    total: rows.length,
+    offset: query.offset,
+  };
+}
+
 /**
  * In-memory TvApiClient (hence also an ApiClient) mimicking the Rust semantics (bounds,
  * env locks, write-only secrets) closely enough for component tests. Secret values are kept in a private
@@ -192,6 +303,8 @@ export function createFakeApiClient(
   views: SourceView[] = [],
   /** In the order they entered the library (what the `added` sort follows). */
   movies: MovieView[] = [],
+  /** In the order they entered the library (what the `added` sort follows). */
+  shows: FakeSeries[] = [],
 ) {
   const snapshot: SettingsSnapshot = structuredClone(initial);
   const sourceHealth: SourceStatus[] = structuredClone(sources);
@@ -199,6 +312,11 @@ export function createFakeApiClient(
   const movieViews: MovieView[] = structuredClone(movies);
   const movieRequests: MovieQuery[] = [];
   let moviesError: AppError | null = null;
+  const seriesList: FakeSeries[] = structuredClone(shows);
+  const seriesRequests: SeriesQuery[] = [];
+  const episodeRequests: string[] = [];
+  let seriesError: AppError | null = null;
+  let episodesError: AppError | null = null;
   const sourcePasswords = new Map<string, string>();
   let connectionTest: ConnectionTest = { status: "online", message: "Connexion réussie." };
   let nextSourceId = 1;
@@ -251,6 +369,16 @@ export function createFakeApiClient(
     _movieRequests(): MovieQuery[];
     /** Makes `listMovies` reject with this error until called with `null`. */
     _failMovies(error: AppError | null): void;
+    /** Queries received by `listSeries`, oldest first. */
+    _seriesRequests(): SeriesQuery[];
+    /** Season ids received by `listEpisodes`, oldest first. */
+    _episodeRequests(): string[];
+    /** Makes `listSeries` and `seriesDetail` reject with this error until called with `null`. */
+    _failSeries(error: AppError | null): void;
+    /** Makes `listEpisodes` reject with this error until called with `null`. */
+    _failEpisodes(error: AppError | null): void;
+    /** Replaces what an episode's resume point and watched flag are, as playback would. */
+    _setEpisodeState(episodeId: string, state: Pick<EpisodeView, "watched" | "resume">): void;
     /** Actions received by `sendInput`, oldest first. */
     _inputs(): InputAction[];
     /** Plays the backend's part: sends an event as `UiBridge` would (a `source_health`
@@ -370,6 +498,24 @@ export function createFakeApiClient(
       if (moviesError) throw structuredClone(moviesError);
       return pageOfMovies(movieViews, query);
     },
+    listSeries: async (query) => {
+      seriesRequests.push({ ...query });
+      if (seriesError) throw structuredClone(seriesError);
+      return pageOfSeries(seriesList, query);
+    },
+    seriesDetail: async (seriesId) => {
+      if (seriesError) throw structuredClone(seriesError);
+      const series = seriesList.find((s) => s.id === seriesId);
+      if (!series) throw notFound("Série", seriesId);
+      return seriesDetail(series);
+    },
+    listEpisodes: async (seasonId) => {
+      episodeRequests.push(seasonId);
+      if (episodesError) throw structuredClone(episodesError);
+      const season = seriesList.flatMap((s) => s.seasons).find((s) => s.id === seasonId);
+      if (!season) throw notFound("Saison", seasonId);
+      return structuredClone([...season.episodes].sort((a, b) => a.number - b.number));
+    },
     onUiEvent: (listener) => {
       uiListeners.add(listener);
       return () => uiListeners.delete(listener);
@@ -382,6 +528,21 @@ export function createFakeApiClient(
     _movieRequests: () => movieRequests.map((q) => ({ ...q })),
     _failMovies: (error) => {
       moviesError = error && structuredClone(error);
+    },
+    _seriesRequests: () => seriesRequests.map((q) => ({ ...q })),
+    _episodeRequests: () => [...episodeRequests],
+    _failSeries: (error) => {
+      seriesError = error && structuredClone(error);
+    },
+    _failEpisodes: (error) => {
+      episodesError = error && structuredClone(error);
+    },
+    _setEpisodeState: (episodeId, state) => {
+      const episode = seriesList
+        .flatMap((s) => s.seasons)
+        .flatMap((s) => s.episodes)
+        .find((e) => e.id === episodeId);
+      if (episode) Object.assign(episode, structuredClone(state));
     },
     _inputs: () => [...inputs],
     _emitUiEvent: (event) => {

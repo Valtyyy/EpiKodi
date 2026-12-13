@@ -1,7 +1,7 @@
 //! In-memory `LibraryRepository` and `EnrichmentRepository`, on the state of
 //! [`super::MemoryRepositories`]. Same contract as the SQLite ones.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -11,10 +11,11 @@ use super::repositories::{Db, Shared};
 use crate::repository::{conflict, not_found};
 use crate::{
     AlbumMetadata, AlbumRow, AppError, ArtistRow, ArtworkKind, ArtworkOwner, ArtworkRow, Attached,
-    EnrichmentJob, EnrichmentRepository, EpisodeMetadata, JobOutcome, JobStatus, LibraryRepository,
-    MatchCandidate, MediaItem, MediaKind, MovieMetadata, MovieQuery, MovieRow, MovieSort,
-    NewArtwork, NewCandidate, NewCredit, NewParent, NewWork, NewWorkKind, PARKED_AT_MS, Page,
-    Provider, SeasonRow, SeriesMetadata, SeriesRow, SortOrder, Work, WorkKind,
+    EnrichmentJob, EnrichmentRepository, EpisodeMetadata, EpisodeResume, EpisodeView, JobOutcome,
+    JobStatus, LibraryRepository, MatchCandidate, MediaItem, MediaKind, MovieMetadata, MovieQuery,
+    MovieRow, MovieSort, NewArtwork, NewCandidate, NewCredit, NewParent, NewWork, NewWorkKind,
+    NextEpisode, PARKED_AT_MS, Page, Provider, SeasonRow, SeasonView, SeriesDetailView,
+    SeriesMetadata, SeriesQuery, SeriesRow, SeriesSort, SeriesView, SortOrder, Work, WorkKind,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -431,6 +432,216 @@ pub(super) fn movie_page(db: &Db, query: &MovieQuery, review_threshold: f64) -> 
         total,
         offset: u64::from(query.offset),
     }
+}
+
+fn artwork_id(db: &Db, owner: ArtworkOwner, kind: ArtworkKind) -> Option<String> {
+    db.library
+        .artwork
+        .iter()
+        .find(|(o, row)| *o == owner && row.kind == kind)
+        .map(|(_, row)| row.artwork_id.clone())
+}
+
+/// Season 0 (specials) after the others, as the SQL orders them.
+fn season_rank(number: u32) -> (bool, u32) {
+    (number == 0, number)
+}
+
+/// Episodes of a series with their season, in watching order.
+fn series_episodes<'a>(db: &'a Db, series_id: &str) -> Vec<(&'a Season, &'a str, &'a Episode)> {
+    let mut rows: Vec<_> = db
+        .library
+        .episodes
+        .iter()
+        .filter_map(|(item_id, ep)| {
+            let season = db
+                .library
+                .seasons
+                .get(&ep.season_id)
+                .filter(|s| s.series_id == series_id)?;
+            db.items
+                .contains_key(item_id)
+                .then_some((season, item_id.as_str(), ep))
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        season_rank(a.0.row.number)
+            .cmp(&season_rank(b.0.row.number))
+            .then(a.2.number.cmp(&b.2.number))
+            .then(a.1.cmp(b.1))
+    });
+    rows
+}
+
+/// `MediaRepository::list_series`.
+pub(super) fn series_page(db: &Db, query: &SeriesQuery, review_threshold: f64) -> Page<SeriesView> {
+    // (view, sort title, date added)
+    let mut rows: Vec<(SeriesView, String, u64)> = db
+        .library
+        .series
+        .values()
+        .filter_map(|series| {
+            let episodes = series_episodes(db, &series.id);
+            if episodes.is_empty() {
+                return None;
+            }
+            let items: Vec<&MediaItem> = episodes.iter().map(|(_, id, _)| &db.items[*id]).collect();
+            let seasons: std::collections::BTreeSet<&str> =
+                episodes.iter().map(|(s, _, _)| s.row.id.as_str()).collect();
+            let view = SeriesView {
+                id: series.id.clone(),
+                title: series.title.clone(),
+                year: series.year,
+                poster: artwork_id(
+                    db,
+                    ArtworkOwner::Series(series.id.clone()),
+                    ArtworkKind::Poster,
+                ),
+                season_count: seasons.len() as u32,
+                episode_count: items.len() as u32,
+                unwatched_count: items.iter().filter(|i| !i.watched).count() as u32,
+                needs_review: items.iter().any(|i| i.needs_review(review_threshold)),
+            };
+            let added = items.iter().map(|i| i.added_at_ms).min().unwrap_or(0);
+            Some((view, crate::library::sort_title(&series.title), added))
+        })
+        .collect();
+    let directed = |ord: Ordering| match query.order {
+        SortOrder::Asc => ord,
+        SortOrder::Desc => ord.reverse(),
+    };
+    rows.sort_by(|a, b| {
+        let primary = match query.sort {
+            SeriesSort::Title => directed(a.1.cmp(&b.1)),
+            SeriesSort::Added => directed(a.2.cmp(&b.2)),
+        };
+        primary
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.0.id.cmp(&b.0.id))
+    });
+    let total = rows.len() as u64;
+    let items = rows
+        .into_iter()
+        .skip(query.offset as usize)
+        .take(query.limit as usize)
+        .map(|(view, _, _)| view)
+        .collect();
+    Page {
+        items,
+        total,
+        offset: u64::from(query.offset),
+    }
+}
+
+/// `MediaRepository::series_detail`.
+pub(super) fn series_detail(
+    db: &Db,
+    series_id: &str,
+    progress: &BTreeMap<String, crate::PlaybackProgress>,
+) -> Option<SeriesDetailView> {
+    let series = db.library.series.get(series_id)?;
+    let episodes = series_episodes(db, series_id);
+    let mut seasons: Vec<SeasonView> = Vec::new();
+    for (season, item_id, _) in &episodes {
+        let watched = db.items[*item_id].watched;
+        match seasons.last_mut() {
+            Some(last) if last.id == season.row.id => {
+                last.episode_count += 1;
+                last.unwatched_count += u32::from(!watched);
+            }
+            _ => seasons.push(SeasonView {
+                id: season.row.id.clone(),
+                number: season.row.number,
+                title: season.row.title.clone(),
+                poster: artwork_id(
+                    db,
+                    ArtworkOwner::Season(season.row.id.clone()),
+                    ArtworkKind::Poster,
+                ),
+                episode_count: 1,
+                unwatched_count: u32::from(!watched),
+            }),
+        }
+    }
+    // The episode left off most recently, else the first unwatched one, as the SQL orders them.
+    let unwatched = || episodes.iter().filter(|(_, id, _)| !db.items[*id].watched);
+    let started_at = |id: &str| {
+        progress
+            .get(id)
+            .filter(|p| p.position_ms > 0)
+            .map(|p| p.updated_at_ms)
+    };
+    let next_episode = unwatched()
+        .filter_map(|row| started_at(row.1).map(|at| (row, at)))
+        .min_by_key(|(_, at)| Reverse(*at))
+        .map(|(row, _)| row)
+        .or_else(|| unwatched().next())
+        .map(|(season, id, _)| NextEpisode {
+            season_id: season.row.id.clone(),
+            media_item_id: (*id).to_owned(),
+        });
+    Some(SeriesDetailView {
+        id: series.id.clone(),
+        title: series.title.clone(),
+        year: series.year,
+        overview: series.overview.clone(),
+        poster: artwork_id(
+            db,
+            ArtworkOwner::Series(series.id.clone()),
+            ArtworkKind::Poster,
+        ),
+        backdrop: artwork_id(
+            db,
+            ArtworkOwner::Series(series.id.clone()),
+            ArtworkKind::Backdrop,
+        ),
+        seasons,
+        next_episode,
+    })
+}
+
+/// `MediaRepository::list_episodes`.
+pub(super) fn season_episodes(
+    db: &Db,
+    season_id: &str,
+    review_threshold: f64,
+    progress: &BTreeMap<String, crate::PlaybackProgress>,
+) -> Result<Vec<EpisodeView>, AppError> {
+    if !db.library.seasons.contains_key(season_id) {
+        return Err(not_found("Saison", season_id));
+    }
+    let mut rows: Vec<EpisodeView> = db
+        .library
+        .episodes
+        .iter()
+        .filter(|(_, ep)| ep.season_id == season_id)
+        .filter_map(|(item_id, ep)| {
+            let item = db.items.get(item_id)?;
+            Some(EpisodeView {
+                id: item.id.clone(),
+                number: ep.number,
+                title: item.title.clone(),
+                overview: ep.overview.clone(),
+                still: artwork_id(db, ArtworkOwner::Item(item.id.clone()), ArtworkKind::Thumb),
+                duration_ms: item.duration_ms,
+                watched: item.watched,
+                needs_review: item.needs_review(review_threshold),
+                resume: progress.get(&item.id).map(|p| EpisodeResume {
+                    position_ms: p.position_ms,
+                    duration_ms: item.duration_ms,
+                }),
+            })
+        })
+        .collect();
+    // Same ties as the SQL: the work's sort title, then its id.
+    let sort_title = |view: &EpisodeView| db.items[&view.id].sort_title.as_str();
+    rows.sort_by(|a, b| {
+        a.number
+            .cmp(&b.number)
+            .then_with(|| sort_title(a).cmp(sort_title(b)))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok(rows)
 }
 
 fn work_of(db: &Db, item_id: &str) -> Option<Work> {

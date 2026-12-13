@@ -1,6 +1,9 @@
 use async_trait::async_trait;
 
-use crate::{AppError, AudioTags, MovieQuery, MovieRow, Page};
+use crate::{
+    AppError, AudioTags, EpisodeView, MovieQuery, MovieRow, Page, SeriesDetailView, SeriesQuery,
+    SeriesView,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKind {
@@ -112,6 +115,9 @@ pub trait MediaRepository: Send + Sync {
     /// Attaches a file to a work. `not_found` if either does not exist.
     async fn link_file(&self, file_id: &str, item_id: &str) -> Result<(), AppError>;
 
+    /// Marks a work watched or not. `not_found` if it does not exist.
+    async fn set_watched(&self, item_id: &str, watched: bool) -> Result<(), AppError>;
+
     /// One page of movies, read from the database only. `review_threshold`
     /// decides which works the `NeedsReview` filter keeps (`MediaItem::needs_review`).
     /// Ties of the sort fall back to title then id, so pages never overlap.
@@ -120,4 +126,24 @@ pub trait MediaRepository: Send + Sync {
         query: &MovieQuery,
         review_threshold: f64,
     ) -> Result<Page<MovieRow>, AppError>;
+
+    /// One page of series that still have an episode. `review_threshold`
+    /// decides which ones are flagged. Ties fall back to title then id.
+    async fn list_series(
+        &self,
+        query: &SeriesQuery,
+        review_threshold: f64,
+    ) -> Result<Page<SeriesView>, AppError>;
+
+    /// A series with its seasons (specials last) and the episode to resume.
+    /// `None` if the series does not exist.
+    async fn series_detail(&self, series_id: &str) -> Result<Option<SeriesDetailView>, AppError>;
+
+    /// The episodes of a season by number, each with its playback progress.
+    /// `not_found` if the season does not exist.
+    async fn list_episodes(
+        &self,
+        season_id: &str,
+        review_threshold: f64,
+    ) -> Result<Vec<EpisodeView>, AppError>;
 }

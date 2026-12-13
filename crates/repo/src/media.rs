@@ -5,8 +5,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use om_core::repository::{conflict, not_found};
 use om_core::{
-    AppError, AudioTags, Clock, MediaFile, MediaItem, MediaKind, MediaRepository, MovieFilter,
-    MovieQuery, MovieRow, MovieSort, NewMediaFile, NewMediaItem, Page, SortOrder,
+    AppError, AudioTags, Clock, EpisodeResume, EpisodeView, MediaFile, MediaItem, MediaKind,
+    MediaRepository, MovieFilter, MovieQuery, MovieRow, MovieSort, NewMediaFile, NewMediaItem,
+    NextEpisode, Page, SeasonView, SeriesDetailView, SeriesQuery, SeriesSort, SeriesView,
+    SortOrder,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqlitePool};
@@ -132,6 +134,42 @@ fn movies_select(query: &MovieQuery) -> &'static str {
         (MovieSort::Added, SortOrder::Asc) => movies_sql!("m.added_at ASC"),
         (MovieSort::Added, SortOrder::Desc) => movies_sql!("m.added_at DESC"),
     }
+}
+
+/// Same trick as `movies_sql!`. Only episodes count: a series left without
+/// one (all its files gone, or moved to another series) is not listed.
+macro_rules! series_sql {
+    ($order:literal) => {
+        concat!(
+            "SELECT s.id, s.title, s.year, \
+             (SELECT a.hash FROM artwork a \
+              WHERE a.series_id = s.id AND a.kind = 'poster' LIMIT 1) AS poster, \
+             COUNT(DISTINCT se.id) AS seasons, COUNT(*) AS episodes, \
+             COALESCE(SUM(m.watched = 0), 0) AS unwatched, \
+             COALESCE(MAX(m.match_locked = 0 AND m.match_confidence < ?1), 0) AS review, \
+             MIN(m.added_at) AS added \
+             FROM series s JOIN season se ON se.series_id = s.id \
+             JOIN episode e ON e.season_id = se.id \
+             JOIN media_item m ON m.id = e.media_item_id \
+             GROUP BY s.id ORDER BY ",
+            $order,
+            ", s.sort_title ASC, s.id ASC LIMIT ?2 OFFSET ?3"
+        )
+    };
+}
+
+fn series_select(query: &SeriesQuery) -> &'static str {
+    match (query.sort, query.order) {
+        (SeriesSort::Title, SortOrder::Asc) => series_sql!("s.sort_title ASC"),
+        (SeriesSort::Title, SortOrder::Desc) => series_sql!("s.sort_title DESC"),
+        (SeriesSort::Added, SortOrder::Asc) => series_sql!("added ASC"),
+        (SeriesSort::Added, SortOrder::Desc) => series_sql!("added DESC"),
+    }
+}
+
+fn count(row: &SqliteRow, column: &str) -> Result<u32, AppError> {
+    let n: i64 = row.try_get(column).map_err(db_error)?;
+    Ok(u32::try_from(n).unwrap_or(0))
 }
 
 #[async_trait]
@@ -358,6 +396,193 @@ impl MediaRepository for SqliteMediaRepository {
             total: from_sql(total),
             offset: u64::from(query.offset),
         })
+    }
+
+    async fn set_watched(&self, item_id: &str, watched: bool) -> Result<(), AppError> {
+        let done = sqlx::query("UPDATE media_item SET watched = ?2, updated_at = ?3 WHERE id = ?1")
+            .bind(item_id)
+            .bind(watched)
+            .bind(to_sql(self.clock.now_ms()))
+            .execute(&self.pool)
+            .await
+            .map_err(db_error)?;
+        if done.rows_affected() == 0 {
+            return Err(not_found("Média", item_id));
+        }
+        Ok(())
+    }
+
+    async fn list_series(
+        &self,
+        query: &SeriesQuery,
+        review_threshold: f64,
+    ) -> Result<Page<SeriesView>, AppError> {
+        let rows = sqlx::query(series_select(query))
+            .bind(review_threshold)
+            .bind(i64::from(query.limit))
+            .bind(i64::from(query.offset))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_error)?;
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT se.series_id) FROM season se \
+             JOIN episode e ON e.season_id = se.id",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db_error)?;
+        let items = rows
+            .iter()
+            .map(|row| {
+                Ok(SeriesView {
+                    id: row.try_get("id").map_err(db_error)?,
+                    title: row.try_get("title").map_err(db_error)?,
+                    year: row
+                        .try_get::<Option<i64>, _>("year")
+                        .map_err(db_error)?
+                        .and_then(|y| i32::try_from(y).ok()),
+                    poster: row.try_get("poster").map_err(db_error)?,
+                    season_count: count(row, "seasons")?,
+                    episode_count: count(row, "episodes")?,
+                    unwatched_count: count(row, "unwatched")?,
+                    needs_review: count(row, "review")? != 0,
+                })
+            })
+            .collect::<Result<_, AppError>>()?;
+        Ok(Page {
+            items,
+            total: from_sql(total),
+            offset: u64::from(query.offset),
+        })
+    }
+
+    async fn series_detail(&self, series_id: &str) -> Result<Option<SeriesDetailView>, AppError> {
+        let Some(series) = sqlx::query(
+            "SELECT s.id, s.title, s.year, s.overview, \
+             (SELECT a.hash FROM artwork a \
+              WHERE a.series_id = s.id AND a.kind = 'poster' LIMIT 1) AS poster, \
+             (SELECT a.hash FROM artwork a \
+              WHERE a.series_id = s.id AND a.kind = 'backdrop' LIMIT 1) AS backdrop \
+             FROM series s WHERE s.id = ?1",
+        )
+        .bind(series_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?
+        else {
+            return Ok(None);
+        };
+        // Specials (season 0) last, then by number.
+        let seasons = sqlx::query(
+            "SELECT se.id, se.number, se.title, \
+             (SELECT a.hash FROM artwork a \
+              WHERE a.season_id = se.id AND a.kind = 'poster' LIMIT 1) AS poster, \
+             COUNT(*) AS episodes, COALESCE(SUM(m.watched = 0), 0) AS unwatched \
+             FROM season se JOIN episode e ON e.season_id = se.id \
+             JOIN media_item m ON m.id = e.media_item_id \
+             WHERE se.series_id = ?1 GROUP BY se.id ORDER BY se.number = 0, se.number",
+        )
+        .bind(series_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?
+        .iter()
+        .map(|row| {
+            Ok(SeasonView {
+                id: row.try_get("id").map_err(db_error)?,
+                number: count(row, "number")?,
+                title: row.try_get("title").map_err(db_error)?,
+                poster: row.try_get("poster").map_err(db_error)?,
+                episode_count: count(row, "episodes")?,
+                unwatched_count: count(row, "unwatched")?,
+            })
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+        let next_episode = sqlx::query(
+            // The episode left off most recently first (a position at 0 is not a
+            // start), then the first unwatched one in watching order.
+            "SELECT e.media_item_id, se.id AS season_id, \
+             CASE WHEN p.position_ms > 0 THEN p.updated_at END AS left_off FROM episode e \
+             JOIN season se ON se.id = e.season_id \
+             JOIN media_item m ON m.id = e.media_item_id \
+             LEFT JOIN playback_progress p ON p.media_item_id = m.id \
+             WHERE se.series_id = ?1 AND m.watched = 0 \
+             ORDER BY left_off IS NULL, left_off DESC, \
+             se.number = 0, se.number, e.number, m.id LIMIT 1",
+        )
+        .bind(series_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?
+        .map(|row| {
+            Ok::<_, AppError>(NextEpisode {
+                season_id: row.try_get("season_id").map_err(db_error)?,
+                media_item_id: row.try_get("media_item_id").map_err(db_error)?,
+            })
+        })
+        .transpose()?;
+        Ok(Some(SeriesDetailView {
+            id: series.try_get("id").map_err(db_error)?,
+            title: series.try_get("title").map_err(db_error)?,
+            year: series
+                .try_get::<Option<i64>, _>("year")
+                .map_err(db_error)?
+                .and_then(|y| i32::try_from(y).ok()),
+            overview: series.try_get("overview").map_err(db_error)?,
+            poster: series.try_get("poster").map_err(db_error)?,
+            backdrop: series.try_get("backdrop").map_err(db_error)?,
+            seasons,
+            next_episode,
+        }))
+    }
+
+    async fn list_episodes(
+        &self,
+        season_id: &str,
+        review_threshold: f64,
+    ) -> Result<Vec<EpisodeView>, AppError> {
+        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM season WHERE id = ?1")
+            .bind(season_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_error)?;
+        if exists.is_none() {
+            return Err(not_found("Saison", season_id));
+        }
+        sqlx::query(
+            "SELECT m.id, m.kind, m.title, m.sort_title, m.duration_ms, m.match_locked, \
+             m.match_confidence, m.favorite, m.watched, m.added_at, m.updated_at, \
+             e.number, e.overview, p.position_ms, \
+             (SELECT a.hash FROM artwork a \
+              WHERE a.media_item_id = m.id AND a.kind = 'thumb' LIMIT 1) AS still \
+             FROM episode e JOIN media_item m ON m.id = e.media_item_id \
+             LEFT JOIN playback_progress p ON p.media_item_id = m.id \
+             WHERE e.season_id = ?1 ORDER BY e.number, m.sort_title, m.id",
+        )
+        .bind(season_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?
+        .iter()
+        .map(|row| {
+            let item = item_from_row(row)?;
+            let position: Option<i64> = row.try_get("position_ms").map_err(db_error)?;
+            Ok(EpisodeView {
+                number: count(row, "number")?,
+                overview: row.try_get("overview").map_err(db_error)?,
+                still: row.try_get("still").map_err(db_error)?,
+                duration_ms: item.duration_ms,
+                watched: item.watched,
+                needs_review: item.needs_review(review_threshold),
+                resume: position.map(|p| EpisodeResume {
+                    position_ms: from_sql(p),
+                    duration_ms: item.duration_ms,
+                }),
+                id: item.id,
+                title: item.title,
+            })
+        })
+        .collect()
     }
 
     async fn link_file(&self, file_id: &str, item_id: &str) -> Result<(), AppError> {

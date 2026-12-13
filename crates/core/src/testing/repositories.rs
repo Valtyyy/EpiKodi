@@ -9,13 +9,16 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 
 use super::MemorySettingsRepository;
-use super::library::{Library, LibraryDb, Queue, movie_page};
+use super::library::{
+    Library, LibraryDb, Queue, movie_page, season_episodes, series_detail, series_page,
+};
 use crate::repository::{conflict, not_found};
 use crate::{
-    AppError, AudioTags, Clock, DeviceRepository, ExtensionRecord, ExtensionRepository,
-    ExtensionStatus, MediaFile, MediaItem, MediaRepository, MovieQuery, MovieRow, NewDevice,
-    NewExtension, NewMediaFile, NewMediaItem, NewSource, Page, PairedDevice, PlaybackProgress,
-    ProgressRepository, Repositories, Source, SourceKind, SourceRepository, SourceUpdate,
+    AppError, AudioTags, Clock, DeviceRepository, EpisodeView, ExtensionRecord,
+    ExtensionRepository, ExtensionStatus, MediaFile, MediaItem, MediaRepository, MovieQuery,
+    MovieRow, NewDevice, NewExtension, NewMediaFile, NewMediaItem, NewSource, Page, PairedDevice,
+    PlaybackProgress, ProgressRepository, Repositories, SeriesDetailView, SeriesQuery, SeriesView,
+    Source, SourceKind, SourceRepository, SourceUpdate,
 };
 
 #[derive(Default, Clone)]
@@ -331,6 +334,39 @@ impl MediaRepository for Media {
         review_threshold: f64,
     ) -> Result<Page<MovieRow>, AppError> {
         Ok(self.0.read(|db| movie_page(db, query, review_threshold)))
+    }
+
+    async fn set_watched(&self, item_id: &str, watched: bool) -> Result<(), AppError> {
+        self.0.write(|db, now| {
+            let item = db
+                .items
+                .get_mut(item_id)
+                .ok_or_else(|| not_found("Média", item_id))?;
+            item.watched = watched;
+            item.updated_at_ms = now;
+            Ok(())
+        })
+    }
+
+    async fn list_series(
+        &self,
+        query: &SeriesQuery,
+        review_threshold: f64,
+    ) -> Result<Page<SeriesView>, AppError> {
+        Ok(self.0.read(|db| series_page(db, query, review_threshold)))
+    }
+
+    async fn series_detail(&self, series_id: &str) -> Result<Option<SeriesDetailView>, AppError> {
+        Ok(self.0.read(|db| series_detail(db, series_id, &db.progress)))
+    }
+
+    async fn list_episodes(
+        &self,
+        season_id: &str,
+        review_threshold: f64,
+    ) -> Result<Vec<EpisodeView>, AppError> {
+        self.0
+            .read(|db| season_episodes(db, season_id, review_threshold, &db.progress))
     }
 
     async fn link_file(&self, file_id: &str, item_id: &str) -> Result<(), AppError> {

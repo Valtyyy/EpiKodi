@@ -14,9 +14,10 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::{
-    AppError, AppEvent, Attached, AudioTags, Clock, DEFAULT_REVIEW_THRESHOLD, EntryRef, EventBus,
-    Guess, LibraryRepository, MAX_PAGE_SIZE, MediaFile, MediaRepository, MovieQuery, MovieView,
-    NewParent, NewWork, NewWorkKind, Page, Recognition, recognize, year_from_unix_ms,
+    AppError, AppEvent, Attached, AudioTags, Clock, DEFAULT_REVIEW_THRESHOLD, EntryRef,
+    EpisodeView, EventBus, Guess, LibraryRepository, MAX_PAGE_SIZE, MediaFile, MediaRepository,
+    MovieQuery, MovieView, NewParent, NewWork, NewWorkKind, Page, Recognition, SeriesDetailView,
+    SeriesQuery, SeriesView, recognize, year_from_unix_ms,
 };
 
 /// Works attached per transaction: bounds how long the write lock is held.
@@ -226,6 +227,35 @@ impl LibraryService {
             .list_movies(&query, DEFAULT_REVIEW_THRESHOLD)
             .await?;
         Ok(page.map(|row| MovieView::new(row, DEFAULT_REVIEW_THRESHOLD)))
+    }
+
+    /// One page of the series grid. Database only, like [`Self::list_movies`].
+    pub async fn list_series(&self, query: SeriesQuery) -> Result<Page<SeriesView>, AppError> {
+        let query = SeriesQuery {
+            limit: query.limit.clamp(1, MAX_PAGE_SIZE),
+            ..query
+        };
+        self.inner
+            .media
+            .list_series(&query, DEFAULT_REVIEW_THRESHOLD)
+            .await
+    }
+
+    /// A series and its seasons. `not_found` if the series does not exist.
+    pub async fn series_detail(&self, series_id: &str) -> Result<SeriesDetailView, AppError> {
+        self.inner
+            .media
+            .series_detail(series_id)
+            .await?
+            .ok_or_else(|| crate::repository::not_found("Série", series_id))
+    }
+
+    /// The episodes of a season, with where each one was left off.
+    pub async fn list_episodes(&self, season_id: &str) -> Result<Vec<EpisodeView>, AppError> {
+        self.inner
+            .media
+            .list_episodes(season_id, DEFAULT_REVIEW_THRESHOLD)
+            .await
     }
 }
 

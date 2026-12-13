@@ -130,3 +130,118 @@ impl MovieView {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum SeriesSort {
+    /// By `sort_title`: lowercase, without a leading article.
+    #[default]
+    Title,
+    /// By the date the series' first episode entered the library.
+    Added,
+}
+
+/// What the series grid asks for. Ties fall back to title then id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SeriesQuery {
+    #[serde(default)]
+    pub sort: SeriesSort,
+    #[serde(default)]
+    pub order: SortOrder,
+    /// Clamped to `1..=MAX_PAGE_SIZE` by the service.
+    pub limit: u32,
+    #[serde(default)]
+    pub offset: u32,
+}
+
+/// A series card of the grid. A series with no episode left is not listed.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SeriesView {
+    pub id: String,
+    pub title: String,
+    pub year: Option<i32>,
+    /// Id for `artwork://`; `None` while no poster is stored.
+    pub poster: Option<String>,
+    pub season_count: u32,
+    pub episode_count: u32,
+    pub unwatched_count: u32,
+    /// « À vérifier »: at least one of its episodes is.
+    pub needs_review: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SeasonView {
+    pub id: String,
+    pub number: u32,
+    pub title: Option<String>,
+    pub poster: Option<String>,
+    pub episode_count: u32,
+    pub unwatched_count: u32,
+}
+
+/// Where to resume a series: the unwatched episode left off most recently, or
+/// else the first one not watched yet, in watching order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct NextEpisode {
+    pub season_id: String,
+    /// The playable id.
+    pub media_item_id: String,
+}
+
+/// A series and its seasons. Season 0 (specials) comes last, and is only the
+/// next episode when nothing else is left to watch, unless one was left off.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SeriesDetailView {
+    pub id: String,
+    pub title: String,
+    pub year: Option<i32>,
+    pub overview: Option<String>,
+    pub poster: Option<String>,
+    pub backdrop: Option<String>,
+    pub seasons: Vec<SeasonView>,
+    /// `None` when every episode is watched.
+    pub next_episode: Option<NextEpisode>,
+}
+
+/// Where a started episode stands, from the playback progress table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct EpisodeResume {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub position_ms: u64,
+    /// `None` while the file's duration is unknown: no bar can be drawn.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct EpisodeView {
+    /// The `media_item` id: what playback is asked for.
+    pub id: String,
+    pub number: u32,
+    pub title: String,
+    pub overview: Option<String>,
+    /// Id for `artwork://` of the episode's still.
+    pub still: Option<String>,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub duration_ms: Option<u64>,
+    pub watched: bool,
+    pub needs_review: bool,
+    /// `None` when playback never started, or was reset.
+    pub resume: Option<EpisodeResume>,
+}
