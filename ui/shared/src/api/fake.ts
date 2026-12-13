@@ -695,7 +695,8 @@ export function createFakeApiClient(
         status: "playing",
         media_item_id: mediaItemId,
         volume: playback.volume,
-        video_active: true,
+        // Like the backend: a track has no video to draw.
+        video_active: work.kind !== "track",
       });
     },
     pause: async () => setPaused(true),

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   TvApiProvider,
   formatError,
@@ -6,7 +7,7 @@ import {
   type SettingsSnapshot,
   type TvApiClient,
 } from "@om/shared";
-import { usePlaybackActive } from "./api/playback";
+import { usePlaybackState, useTransparentPage } from "./api/playback";
 import { useSettings } from "./api/settings";
 import { createTauriApiClient } from "./api/tauri";
 import { AnnouncerProvider, controlClass } from "./components";
@@ -17,6 +18,8 @@ import { SeriesScreen } from "./series/SeriesScreen";
 import { SettingsScreen } from "./settings/SettingsScreen";
 import { SourcesScreen } from "./sources/SourcesScreen";
 import { FIRST_RUN_KEY } from "./wizard/constants";
+import { PlaybackScreen } from "./playback/PlaybackScreen";
+import { usePlayMedia, type PlayMedia } from "./playback/usePlayMedia";
 import { FirstRunWizard } from "./wizard/FirstRunWizard";
 
 const tauriClient = createTauriApiClient();
@@ -27,14 +30,34 @@ function needsWizard(snapshot: SettingsSnapshot): boolean {
 }
 
 const TABS = [
-  { id: "movies", label: "Films", Screen: MoviesScreen },
-  { id: "series", label: "Séries", Screen: SeriesScreen },
-  { id: "music", label: "Musique", Screen: MusicScreen },
-  { id: "sources", label: "Sources", Screen: SourcesScreen },
-  { id: "settings", label: "Réglages", Screen: SettingsScreen },
+  { id: "movies", label: "Films" },
+  { id: "series", label: "Séries" },
+  { id: "music", label: "Musique" },
+  { id: "sources", label: "Sources" },
+  { id: "settings", label: "Réglages" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
+
+function renderScreen(tab: TabId, play: PlayMedia) {
+  switch (tab) {
+    case "movies":
+      return <MoviesScreen onSelect={(movie) => void play.playMedia(movie.id)} />;
+    case "series":
+      return <SeriesScreen onPlay={(id) => void play.playMedia(id)} />;
+    case "music":
+      return (
+        <MusicScreen
+          onPlayTrack={(id) => void play.playMedia(id)}
+          onPlayAlbum={(id) => void play.playAlbum(id)}
+        />
+      );
+    case "sources":
+      return <SourcesScreen />;
+    case "settings":
+      return <SettingsScreen />;
+  }
+}
 
 /**
  * The screens behind a tab bar; a tab is selected when it takes focus. Down enters
@@ -46,7 +69,13 @@ function Home() {
   const [tab, setTab] = useState<TabId>("movies");
   const grid = useRovingGrid({ rowLengths: [TABS.length] });
   const panel = useRef<HTMLDivElement>(null);
-  const current = TABS.find((t) => t.id === tab) ?? TABS[0];
+  const play = usePlayMedia();
+
+  function selectTab(next: TabId) {
+    // A refused start belongs to the screen it came from.
+    if (next !== tab) play.clearError();
+    setTab(next);
+  }
 
   function onPanelKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     const target = e.target;
@@ -73,10 +102,10 @@ function Home() {
               aria-selected={t.id === tab}
               aria-controls={`${id}-panel`}
               className={`${controlClass} aria-selected:underline`}
-              onClick={() => setTab(t.id)}
+              onClick={() => selectTab(t.id)}
               onFocus={() => {
                 item.onFocus();
-                setTab(t.id);
+                selectTab(t.id);
               }}
               onKeyDown={(e) => {
                 if (e.key === "ArrowDown") {
@@ -91,14 +120,18 @@ function Home() {
           );
         })}
       </div>
+      {/* Announced once by `usePlayMedia`: no live region of its own. */}
+      {play.error !== null && (
+        <p className="mx-auto max-w-5xl px-8 pt-6 text-tv-md text-danger">{play.error}</p>
+      )}
       <div
         ref={panel}
         role="tabpanel"
         id={`${id}-panel`}
-        aria-labelledby={`${id}-${current.id}`}
+        aria-labelledby={`${id}-${tab}`}
         onKeyDown={onPanelKeyDown}
       >
-        <current.Screen />
+        {renderScreen(tab, play)}
       </div>
     </>
   );
@@ -134,35 +167,55 @@ function Root() {
 }
 
 /**
- * During playback the screens stay mounted but hidden, so that they come back as they
- * were; the page is then transparent over the video. The playback controls are #64.
+ * While a work is open the screens stay mounted but hidden, so that they come back as they
+ * were, and the playback screen takes over: transparent over the video (plan A), a plain
+ * panel without one. A track opens it too, with no video behind.
  *
  * Hiding does not move focus: OK on the remote would click the invisible control that
- * kept it (`inputHandler` acts on `activeElement`). So the screens are also `inert`,
- * focus goes to the playback area, and comes back to that control afterwards.
+ * kept it (`inputHandler` acts on `activeElement`). So the screens are also `inert`, the
+ * playback screen takes focus, and the control that launched the work gets it back when
+ * playback ends, wherever the user came from (`back`, end of file, error).
  */
 function Screens() {
-  const playing = usePlaybackActive();
-  const player = useRef<HTMLElement>(null);
+  const state = usePlaybackState();
+  const open = state.status !== "idle";
+  useTransparentPage(state.video_active);
+  const screens = useRef<HTMLDivElement>(null);
+  const lastFocused = useRef<HTMLElement | null>(null);
+  const cache = useQueryClient();
 
   useEffect(() => {
-    if (!playing) return;
-    const focused = document.activeElement;
-    const previous = focused instanceof HTMLElement && focused !== document.body ? focused : null;
-    player.current?.focus();
+    if (!open) return;
+    const container = screens.current;
     return () => {
-      if (previous?.isConnected) previous.focus();
+      // That control may be gone (list refreshed meanwhile), or never known (page loaded
+      // during playback): the current tab then, rather than <body> where OK does nothing.
+      const back = lastFocused.current?.isConnected
+        ? lastFocused.current
+        : container?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+      back?.focus();
+      // The screens stayed mounted, so nothing refetched them: the work just played has a
+      // new resume point or « Vu » mark that the cached lists do not show.
+      void cache.invalidateQueries({ queryKey: ["movies"] });
+      void cache.invalidateQueries({ queryKey: ["series"] });
     };
-  }, [playing]);
+  }, [open, cache]);
 
   return (
     <>
-      <div hidden={playing} inert={playing}>
+      <div
+        ref={screens}
+        hidden={open}
+        inert={open}
+        // Followed rather than read on opening: the playback screen focuses itself in an
+        // effect that runs before this one's.
+        onFocus={(e) => {
+          if (e.target instanceof HTMLElement) lastFocused.current = e.target;
+        }}
+      >
         <Root />
       </div>
-      {playing && (
-        <main ref={player} tabIndex={-1} aria-label="Lecture en cours" className="outline-none" />
-      )}
+      {open && <PlaybackScreen state={state} />}
     </>
   );
 }

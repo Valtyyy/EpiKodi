@@ -49,11 +49,10 @@ export function usePlaybackState(): PlaybackState {
 }
 
 /**
- * Whether a file is open and its video drawn under the webview. While it is, the page marks
+ * While `active` (a file is open and its video drawn under the webview), the page marks
  * `<html data-playback="active">`: nothing opaque may cover the video (ADR-0002, plan A).
  */
-export function usePlaybackActive(): boolean {
-  const active = usePlaybackState().video_active;
+export function useTransparentPage(active: boolean): void {
   useEffect(() => {
     const root = document.documentElement;
     if (!active) return;
@@ -62,5 +61,4 @@ export function usePlaybackActive(): boolean {
       delete root.dataset.playback;
     };
   }, [active]);
-  return active;
 }

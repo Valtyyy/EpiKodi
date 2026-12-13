@@ -10,7 +10,7 @@ const COLUMNS = 5;
 const PREFETCH_CARDS = 2 * COLUMNS;
 
 export interface MoviesScreenProps {
-  /** OK on a card. The detail screen (#71) and playback (#64) plug in here. */
+  /** OK on a card. `App` plays it; the detail screen (#71) plugs in here. */
   onSelect?: (movie: MovieView) => void;
 }
 
