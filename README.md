@@ -59,6 +59,20 @@ pnpm build          # frontend uniquement
 pnpm tauri build    # application complète
 ```
 
+## Installer le paquet `.deb`
+
+Le job CI `Package (.deb)` produit `open-mosaik_<version>_amd64.deb` sur Ubuntu 24.04. Il tourne sur chaque pull request et après chaque fusion sur `main` (ou à la demande, via « Run workflow »). Le paquet est publié comme artefact `open-mosaik-deb` : onglet Actions du dépôt, run voulu, section Artifacts. Le téléchargement donne une archive zip qui contient le `.deb`.
+
+```bash
+unzip open-mosaik-deb.zip
+sudo apt install ./open-mosaik_0.1.0_amd64.deb
+open-mosaik
+```
+
+`apt` résout et installe les dépendances d'exécution : `libmpv2` (lecture), `libwebkit2gtk-4.1-0` et `libgtk-3-0` (interface). Aucun paquet `-dev` n'est nécessaire hors compilation. La CI vérifie l'installation et le lancement dans un conteneur `ubuntu:24.04` vierge (`scripts/check-deb.sh`). Pour reproduire le paquet en local : `pnpm build && pnpm tauri build --bundles deb`, le résultat est dans `target/release/bundle/deb/`.
+
+L'AppImage n'est pas encore produite.
+
 ## Structure
 
 ```

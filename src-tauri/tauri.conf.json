@@ -17,7 +17,18 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["deb"],
+    "publisher": "Open Mosaik",
+    "category": "Video",
+    "shortDescription": "Linux living-room media center, controlled from a phone",
+    "longDescription": "Open Mosaik is a media center for the living room. The TV interface plays videos and music through libmpv, and is controlled from a phone browser.",
+    "license": "UNLICENSED",
+    "linux": {
+      "deb": {
+        "section": "video",
+        "depends": ["libmpv2"]
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

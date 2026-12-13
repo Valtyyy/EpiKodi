@@ -1,8 +1,8 @@
 [package]
 name = "open-mosaik"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "Linux living-room media center, controlled from a phone"
+authors = ["Open Mosaik"]
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
