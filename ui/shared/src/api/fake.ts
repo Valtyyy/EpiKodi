@@ -239,6 +239,7 @@ const IDLE_PLAYBACK: PlaybackState = {
   volume: 100,
   video_active: false,
   error: null,
+  resume_from_ms: null,
 };
 
 const notPlaying = (): AppError => ({ code: "not_playing", message: "Aucune lecture en cours." });

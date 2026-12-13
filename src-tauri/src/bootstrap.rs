@@ -231,9 +231,12 @@ async fn assemble(
         player.engine,
         player.video_drawn,
         repos.media.clone(),
+        repos.progress.clone(),
         repos.sources.clone(),
         registry.clone(),
         None,
+        settings.view(),
+        Arc::new(SystemClock),
         ui.clone(),
     );
     let scan = ScanService::new(

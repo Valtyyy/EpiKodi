@@ -29,4 +29,9 @@ video_active: boolean,
 /**
  * Why playback stopped, while `status` is `Error`.
  */
-error: AppError | null, };
+error: AppError | null, 
+/**
+ * The stored position this playback started from (« Reprise à … »);
+ * empty when it started at the beginning.
+ */
+resume_from_ms: number | null, };
