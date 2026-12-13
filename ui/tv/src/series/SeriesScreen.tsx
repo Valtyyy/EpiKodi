@@ -3,7 +3,7 @@ import { SeriesDetail } from "./SeriesDetail";
 import { SeriesGrid } from "./SeriesGrid";
 
 export interface SeriesScreenProps {
-  /** OK on an episode, with its `media_item` id. Playback (#64) plugs in here. */
+  /** OK on an episode, with its `media_item` id. `App` plays it. */
   onPlay?: (mediaItemId: string) => void;
 }
 

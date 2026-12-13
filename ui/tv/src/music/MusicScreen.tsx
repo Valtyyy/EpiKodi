@@ -3,9 +3,9 @@ import { AlbumDetail } from "./AlbumDetail";
 import { MusicGrid, type MusicMode, type MusicSorts } from "./MusicGrid";
 
 export interface MusicScreenProps {
-  /** OK on « Lire l'album ». The music queue (#62) plugs in here. */
+  /** OK on « Lire l'album ». `App` plays its first track; the music queue (#62) plugs in here. */
   onPlayAlbum?: (albumId: string) => void;
-  /** OK on a track, with its `media_item` id. Playback (#64) plugs in here. */
+  /** OK on a track, with its `media_item` id. `App` plays it. */
   onPlayTrack?: (mediaItemId: string) => void;
 }
 
