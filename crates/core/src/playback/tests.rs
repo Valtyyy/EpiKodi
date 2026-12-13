@@ -1,78 +1,17 @@
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
-
-use futures_util::StreamExt;
-use futures_util::stream::{self, BoxStream};
+use std::sync::atomic::AtomicUsize;
 
 use super::*;
+use crate::SourceKind;
 use crate::testing::{
-    ManualClock, MemoryRepositories, MemorySourceProvider, RecordingUiBridge, ScriptedPlayerEngine,
-};
-use crate::{
-    EventBus, HealthPolicy, NewMediaFile, NewMediaItem, NewSource, Repositories, Settings,
-    SettingsView, SourceEntry, SourceKind,
+    CountingSource, EPISODE_ID, MOVIE_ID, MOVIE_PATH, MemorySourceProvider, PlaybackFixture,
+    SOURCE_ID,
 };
 
-const ROOT: &str = "/media/films";
-
-/// Provider whose `locate` answers like a local folder (`root` set) or a
-/// share, and which counts every call that reaches it.
-#[derive(Default)]
-struct CountingProvider {
-    root: Option<PathBuf>,
-    calls: AtomicUsize,
-    unreachable: AtomicBool,
-}
-
-impl CountingProvider {
-    fn local() -> Self {
-        Self {
-            root: Some(PathBuf::from(ROOT)),
-            ..Self::default()
-        }
-    }
-
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-
-    fn call(&self) -> Result<(), SourceError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.unreachable.load(Ordering::SeqCst) {
-            return Err(SourceError::Unreachable("débranché".into()));
-        }
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl SourceProvider for CountingProvider {
-    async fn health(&self) -> SourceHealth {
-        match self.call() {
-            Ok(()) => SourceHealth::Online,
-            Err(_) => SourceHealth::Unreachable,
-        }
-    }
-
-    fn enumerate(&self) -> BoxStream<'_, Result<SourceEntry, SourceError>> {
-        stream::empty().boxed()
-    }
-
-    async fn locate(&self, entry: &EntryRef) -> Result<PlaybackLocator, SourceError> {
-        self.call()?;
-        Ok(match &self.root {
-            Some(root) => PlaybackLocator::LocalPath(
-                entry
-                    .components()
-                    .fold(root.clone(), |path, part| path.join(part)),
-            ),
-            None => PlaybackLocator::Gateway(entry.clone()),
-        })
-    }
-
-    async fn read_at(&self, _: &EntryRef, _: u64, _: &mut [u8]) -> Result<usize, SourceError> {
-        self.call()?;
-        Ok(0)
+fn load(load: LoadId, path: &str) -> PlayerCommand {
+    PlayerCommand::Load {
+        load,
+        target: PlayTarget::file(path).unwrap(),
+        start_s: None,
     }
 }
 
@@ -107,190 +46,9 @@ impl StreamGateway for StubGateway {
     }
 }
 
-struct Fixture {
-    service: PlaybackService,
-    engine: Arc<ScriptedPlayerEngine>,
-    repos: Repositories,
-    registry: SourceRegistry,
-    ui: Arc<RecordingUiBridge>,
-    drawn: watch::Sender<bool>,
-}
-
-fn registry(policy: HealthPolicy) -> SourceRegistry {
-    SourceRegistry::new(
-        SettingsView::fixed(Settings::default()),
-        EventBus::new(),
-        // Apart from the service's bridge: only playback events are asserted.
-        Arc::new(RecordingUiBridge::default()),
-        policy,
-    )
-}
-
-fn fixture_with(gateway: Option<Arc<dyn StreamGateway>>, policy: HealthPolicy) -> Fixture {
-    let engine = Arc::new(ScriptedPlayerEngine::default());
-    let repos = MemoryRepositories::new(Arc::new(ManualClock::new(0))).repositories();
-    let registry = registry(policy);
-    let ui = Arc::new(RecordingUiBridge::default());
-    let (drawn, video_drawn) = watch::channel(true);
-    let service = PlaybackService::new(
-        Some(engine.clone()),
-        video_drawn,
-        repos.media.clone(),
-        repos.sources.clone(),
-        registry.clone(),
-        gateway,
-        ui.clone(),
-    );
-    Fixture {
-        service,
-        engine,
-        repos,
-        registry,
-        ui,
-        drawn,
-    }
-}
-
-fn fixture() -> Fixture {
-    fixture_with(None, HealthPolicy::default())
-}
-
-impl Fixture {
-    /// A source with one work and its files, `(file id, path, missing)`.
-    async fn seed(
-        &self,
-        source_id: &str,
-        kind: SourceKind,
-        provider: Arc<dyn SourceProvider>,
-        item_id: &str,
-        files: &[(&str, &str, bool)],
-    ) {
-        self.repos
-            .sources
-            .insert(NewSource {
-                id: source_id.into(),
-                kind,
-                name: source_id.into(),
-                location: ROOT.into(),
-                credential_ref: None,
-            })
-            .await
-            .unwrap();
-        self.registry.register(source_id, provider);
-        let new_files: Vec<_> = files
-            .iter()
-            .map(|(id, path, _)| NewMediaFile {
-                id: (*id).into(),
-                rel_path: (*path).into(),
-                size: 1,
-                mtime_ms: 1,
-                audio_tags: None,
-            })
-            .collect();
-        self.repos
-            .media
-            .upsert_files(source_id, 1, &new_files)
-            .await
-            .unwrap();
-        if self.repos.media.get_item(item_id).await.unwrap().is_none() {
-            self.repos
-                .media
-                .insert_item(NewMediaItem {
-                    id: item_id.into(),
-                    kind: MediaKind::Movie,
-                    title: "Alien".into(),
-                    sort_title: "alien".into(),
-                    duration_ms: Some(7_000_000),
-                })
-                .await
-                .unwrap();
-        }
-        for (id, _, _) in files {
-            self.repos.media.link_file(id, item_id).await.unwrap();
-        }
-        let missing: Vec<String> = files
-            .iter()
-            .filter(|(_, _, missing)| *missing)
-            .map(|(id, _, _)| (*id).into())
-            .collect();
-        self.repos
-            .media
-            .mark_missing(source_id, &missing)
-            .await
-            .unwrap();
-    }
-
-    async fn seed_local(&self) -> Arc<CountingProvider> {
-        let provider = Arc::new(CountingProvider::local());
-        self.seed(
-            "films",
-            SourceKind::Local,
-            provider.clone(),
-            "m1",
-            &[("f1", "Alien (1979).mkv", false)],
-        )
-        .await;
-        provider
-    }
-
-    fn start(&self) {
-        tokio::spawn(self.service.clone().run());
-    }
-
-    /// The engine opened the file of the latest `Load`.
-    fn loaded(&self) {
-        self.engine
-            .emit(PlayerEvent::FileLoaded(self.engine.last_load()));
-    }
-
-    /// The file of the latest `Load` ended.
-    fn ended(&self, reason: EndReason) {
-        self.engine.emit(PlayerEvent::EndFile {
-            load: self.engine.last_load(),
-            reason,
-            error: None,
-        });
-    }
-
-    async fn reach(&self, mut done: impl FnMut(&PlaybackState) -> bool) -> PlaybackState {
-        let mut states = self.service.subscribe();
-        tokio::time::timeout(Duration::from_secs(5), states.wait_for(|s| done(s)))
-            .await
-            .expect("state not reached")
-            .unwrap()
-            .clone()
-    }
-
-    fn playback_events(&self) -> Vec<PlaybackState> {
-        self.ui
-            .events()
-            .into_iter()
-            .filter_map(|event| match event {
-                UiEvent::Playback { state } => Some(state),
-                _ => None,
-            })
-            .collect()
-    }
-}
-
-fn load(load: LoadId, path: &str) -> PlayerCommand {
-    PlayerCommand::Load {
-        load,
-        target: PlayTarget::file(path).unwrap(),
-        start_s: None,
-    }
-}
-
-/// With paused time: returns once every task waits, so the event loop has
-/// applied every event already emitted.
-async fn settle() {
-    tokio::time::sleep(Duration::from_millis(20)).await;
-}
-
 #[tokio::test]
 async fn playing_a_local_work_loads_its_absolute_path() {
-    let f = fixture();
-    f.seed_local().await;
+    let f = PlaybackFixture::new().await;
 
     f.service.play("m1").await.unwrap();
 
@@ -313,23 +71,22 @@ async fn playing_a_local_work_loads_its_absolute_path() {
 
 #[tokio::test]
 async fn the_state_follows_the_engine_events() {
-    let f = fixture();
-    f.seed_local().await;
+    let f = PlaybackFixture::new().await;
     f.start();
     f.service.play("m1").await.unwrap();
 
-    f.loaded();
+    f.engine.open_current();
     let state = f.reach(|s| s.status == PlaybackStatus::Playing).await;
     assert!(state.video_active);
     f.engine.emit(PlayerEvent::Duration(120.0));
-    f.engine.emit(PlayerEvent::Position(1.5));
+    f.engine.advance_to(1.5);
     let state = f.reach(|s| s.position_ms == 1_500).await;
     assert_eq!(state.duration_ms, Some(120_000));
     f.engine.emit(PlayerEvent::Paused(true));
     f.reach(|s| s.status == PlaybackStatus::Paused).await;
     f.engine.emit(PlayerEvent::Paused(false));
     f.reach(|s| s.status == PlaybackStatus::Playing).await;
-    f.ended(EndReason::Eof);
+    f.engine.finish(EndReason::Eof);
     let state = f.reach(|s| s.status == PlaybackStatus::Ended).await;
     assert_eq!(state.media_item_id.as_deref(), Some("m1"));
     assert!(!state.video_active);
@@ -337,8 +94,7 @@ async fn the_state_follows_the_engine_events() {
 
 #[tokio::test]
 async fn an_engine_failure_ends_in_an_error_state_and_stop_resets_it() {
-    let f = fixture();
-    f.seed_local().await;
+    let f = PlaybackFixture::new().await;
     f.start();
     f.service.play("m1").await.unwrap();
 
@@ -361,39 +117,37 @@ async fn an_engine_failure_ends_in_an_error_state_and_stop_resets_it() {
     assert_eq!(f.service.state(), PlaybackState::default());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stop_resets_the_state_but_keeps_the_volume() {
     let gateway = Arc::new(StubGateway::default());
-    let f = fixture_with(Some(gateway.clone()), HealthPolicy::default());
-    f.seed_local().await;
+    let f = PlaybackFixture::with_gateway(gateway.clone()).await;
     f.start();
     f.service.set_volume(40).await.unwrap();
     f.service.play("m1").await.unwrap();
-    f.loaded();
+    f.engine.open_current();
     f.reach(|s| s.status == PlaybackStatus::Playing).await;
 
     f.service.stop().await.unwrap();
     assert_eq!(f.service.state(), PlaybackState::idle(40));
     assert_eq!(gateway.closed.load(Ordering::SeqCst), 1);
     // The engine's own end of file comes later and changes nothing.
-    f.ended(EndReason::Stop);
-    f.engine.emit(PlayerEvent::Position(3.0));
-    tokio::task::yield_now().await;
+    f.engine.finish(EndReason::Stop);
+    f.engine.advance_to(3.0);
+    f.settle().await;
     assert_eq!(f.service.state(), PlaybackState::idle(40));
 }
 
 #[tokio::test(start_paused = true)]
 async fn stopping_while_loading_ignores_the_file_the_engine_still_opens() {
-    let f = fixture();
-    f.seed_local().await;
+    let f = PlaybackFixture::new().await;
     f.start();
     f.service.play("m1").await.unwrap();
 
     f.service.stop().await.unwrap();
     // Queued before mpv applied `stop`: shown, it would flash the video in.
-    f.loaded();
-    f.ended(EndReason::Stop);
-    settle().await;
+    f.engine.open_current();
+    f.engine.finish(EndReason::Stop);
+    f.settle().await;
 
     assert_eq!(f.service.state(), PlaybackState::default());
     assert!(
@@ -407,13 +161,12 @@ async fn stopping_while_loading_ignores_the_file_the_engine_still_opens() {
 
 #[tokio::test]
 async fn the_end_of_the_previous_file_does_not_end_the_next_one() {
-    let f = fixture();
-    f.seed_local().await;
+    let f = PlaybackFixture::new().await;
     f.start();
     f.service.play("m1").await.unwrap();
     let first = f.engine.last_load();
-    f.loaded();
-    f.engine.emit(PlayerEvent::Position(50.0));
+    f.engine.open_current();
+    f.engine.advance_to(50.0);
     f.reach(|s| s.position_ms == 50_000).await;
 
     f.service.play("m1").await.unwrap();
@@ -422,7 +175,7 @@ async fn the_end_of_the_previous_file_does_not_end_the_next_one() {
         reason: EndReason::Stop,
         error: None,
     });
-    f.loaded();
+    f.engine.open_current();
     let state = f.reach(|s| s.status == PlaybackStatus::Playing).await;
     assert_eq!(
         (state.media_item_id.as_deref(), state.position_ms),
@@ -432,21 +185,12 @@ async fn the_end_of_the_previous_file_does_not_end_the_next_one() {
 
 #[tokio::test(start_paused = true)]
 async fn two_quick_plays_keep_the_second_work() {
-    let f = fixture();
-    f.seed_local().await;
-    f.seed(
-        "films2",
-        SourceKind::Local,
-        Arc::new(CountingProvider::local()),
-        "m2",
-        &[("f2", "Heat (1995).mkv", false)],
-    )
-    .await;
+    let f = PlaybackFixture::new().await;
     f.start();
 
-    f.service.play("m1").await.unwrap();
+    f.service.play(MOVIE_ID).await.unwrap();
     let first = f.engine.last_load();
-    f.service.play("m2").await.unwrap();
+    f.service.play(EPISODE_ID).await.unwrap();
     let second = f.engine.last_load();
     assert_ne!(first, second);
     // mpv opened the first file before the second `loadfile` replaced it.
@@ -461,29 +205,29 @@ async fn two_quick_plays_keep_the_second_work() {
         reason: EndReason::Stop,
         error: None,
     });
-    settle().await;
+    f.settle().await;
     let state = f.service.state();
     assert_eq!(
         (state.status, state.media_item_id.as_deref()),
-        (PlaybackStatus::Loading, Some("m2"))
+        (PlaybackStatus::Loading, Some(EPISODE_ID))
     );
 
     f.engine.emit(PlayerEvent::FileLoaded(second));
-    settle().await;
+    f.settle().await;
     let state = f.service.state();
     assert_eq!(
+        (state.status, state.media_item_id.as_deref(), state.kind),
         (
-            state.status,
-            state.media_item_id.as_deref(),
-            state.title.as_deref()
-        ),
-        (PlaybackStatus::Playing, Some("m2"), Some("Alien"))
+            PlaybackStatus::Playing,
+            Some(EPISODE_ID),
+            Some(MediaKind::Episode)
+        )
     );
 }
 
 #[tokio::test]
 async fn an_unknown_work_is_not_found() {
-    let f = fixture();
+    let f = PlaybackFixture::new().await;
     let error = f.service.play("nope").await.unwrap_err();
     assert_eq!(error.code, crate::repository::NOT_FOUND);
     assert!(f.engine.commands().is_empty());
@@ -492,58 +236,116 @@ async fn an_unknown_work_is_not_found() {
 
 #[tokio::test]
 async fn an_unreachable_source_is_refused_without_calling_its_provider() {
-    let f = fixture_with(
-        None,
-        HealthPolicy {
-            max_failures: 1,
-            ..HealthPolicy::default()
-        },
-    );
-    let provider = f.seed_local().await;
-    provider.unreachable.store(true, Ordering::SeqCst);
-    // One failed call opens the circuit, as the monitor or a scan would.
-    let guarded = f.registry.provider("films").unwrap();
-    let _ = guarded
-        .read_at(&EntryRef::new("x").unwrap(), 0, &mut [])
-        .await;
-    assert_eq!(f.registry.health("films"), Some(SourceHealth::Unreachable));
-    let calls = provider.calls();
+    let f = PlaybackFixture::new().await;
+    f.take_offline(SOURCE_ID, &f.disk).await;
+    let calls = f.disk.calls();
 
-    let error = f.service.play("m1").await.unwrap_err();
+    let error = f.play_error(MOVIE_ID).await;
 
     assert_eq!(error.code, SOURCE_UNREACHABLE);
     assert_eq!(error.message, "La source de ce média est injoignable.");
-    assert_eq!(provider.calls(), calls);
+    assert_eq!(f.disk.calls(), calls);
     assert!(f.engine.commands().is_empty());
+    assert_eq!(f.service.state(), PlaybackState::default());
+}
+
+#[tokio::test]
+async fn a_source_that_comes_back_plays_again() {
+    let f = PlaybackFixture::new().await;
+    f.take_offline(SOURCE_ID, &f.disk).await;
+    assert_eq!(f.play_error(MOVIE_ID).await.code, SOURCE_UNREACHABLE);
+
+    f.bring_online(SOURCE_ID, f.disk.clone());
+
+    f.play(MOVIE_ID).await;
+    assert_eq!(f.service.state().status, PlaybackStatus::Loading);
 }
 
 #[tokio::test]
 async fn a_source_that_fails_while_locating_is_unreachable() {
-    let f = fixture();
-    let provider = f.seed_local().await;
-    provider.unreachable.store(true, Ordering::SeqCst);
+    let f = PlaybackFixture::new().await;
+    // The registry still believes it is online: only `locate` finds out.
+    f.disk.set_unreachable(true);
 
-    let error = f.service.play("m1").await.unwrap_err();
+    let error = f.play_error(MOVIE_ID).await;
 
     assert_eq!(error.code, SOURCE_UNREACHABLE);
+    assert!(f.engine.commands().is_empty());
+    assert_eq!(f.service.state(), PlaybackState::default());
+}
+
+#[tokio::test]
+async fn a_file_deleted_since_the_scan_is_missing_and_leaves_the_engine_alone() {
+    let f = PlaybackFixture::new().await;
+    f.disk.remove(MOVIE_PATH);
+
+    let error = f.play_error(MOVIE_ID).await;
+
+    assert_eq!(error.code, FILE_MISSING);
+    assert!(f.engine.commands().is_empty());
+    assert_eq!(f.service.state(), PlaybackState::default());
+    // The failure is the file's: another work of the source still plays.
+    f.play(EPISODE_ID).await;
+    assert_eq!(f.service.state().status, PlaybackStatus::Loading);
+}
+
+#[tokio::test]
+async fn a_file_the_scan_marked_missing_is_refused_without_calling_the_source() {
+    let f = PlaybackFixture::new().await;
+    f.repos
+        .media
+        .mark_missing(SOURCE_ID, &["f-movie".into()])
+        .await
+        .unwrap();
+    let calls = f.disk.calls();
+
+    assert_eq!(f.play_error(MOVIE_ID).await.code, FILE_MISSING);
+
+    assert_eq!(f.disk.calls(), calls);
     assert!(f.engine.commands().is_empty());
 }
 
 #[tokio::test]
+async fn an_engine_error_mid_playback_shows_an_error_and_a_new_play_recovers() {
+    let f = PlaybackFixture::new().await;
+    f.start();
+    f.play_until_playing(MOVIE_ID).await;
+    f.engine.advance_to(30.0);
+    f.reach(|s| s.position_ms == 30_000).await;
+
+    f.engine.fail("flux illisible");
+    let state = f.reach_status(PlaybackStatus::Error).await;
+    let error = state.error.unwrap();
+    assert_eq!(error.code, PLAYBACK_FAILED);
+    assert!(error.message.contains("flux illisible"), "{error:?}");
+    assert!(!state.video_active);
+
+    let state = f.play_until_playing(EPISODE_ID).await;
+    assert_eq!(
+        (
+            state.error,
+            state.position_ms,
+            state.media_item_id.as_deref()
+        ),
+        (None, 0, Some(EPISODE_ID))
+    );
+}
+
+#[tokio::test]
 async fn a_share_file_fails_cleanly_without_the_gateway() {
-    let f = fixture();
-    let share = Arc::new(CountingProvider::default());
+    let f = PlaybackFixture::empty(None).await;
+    let share = Arc::new(CountingSource::share());
     f.seed(
         "nas",
         SourceKind::Smb,
         share.clone(),
-        "m1",
+        MOVIE_ID,
         &[("f1", "Films/heat.mkv", false)],
     )
     .await;
     let calls = share.calls();
 
-    let error = f.service.play("m1").await.unwrap_err();
+    let error = f.play_error(MOVIE_ID).await;
 
     assert_eq!(error.code, SMB_PLAYBACK_UNAVAILABLE);
     // Refused from the database: the share was not asked to open the file.
@@ -555,10 +357,7 @@ async fn a_share_file_fails_cleanly_without_the_gateway() {
 
 #[tokio::test]
 async fn a_share_file_plays_through_the_loopback_gateway() {
-    let f = fixture_with(
-        Some(Arc::new(StubGateway::default())),
-        HealthPolicy::default(),
-    );
+    let f = PlaybackFixture::empty(Some(Arc::new(StubGateway::default()))).await;
     let share = Arc::new(MemorySourceProvider::default());
     share.put("Films/heat.mkv", b"x", 1);
     f.seed(
@@ -582,7 +381,7 @@ async fn a_share_file_plays_through_the_loopback_gateway() {
 #[tokio::test]
 async fn a_stop_during_the_gateway_open_revokes_the_new_session() {
     let gateway = Arc::new(StubGateway::default());
-    let f = fixture_with(Some(gateway.clone()), HealthPolicy::default());
+    let f = PlaybackFixture::empty(Some(gateway.clone())).await;
     let share = Arc::new(MemorySourceProvider::default());
     share.put("Films/heat.mkv", b"x", 1);
     f.seed(
@@ -612,32 +411,22 @@ async fn a_stop_during_the_gateway_open_revokes_the_new_session() {
 
 #[tokio::test]
 async fn the_file_is_a_present_one_on_the_most_reachable_source() {
-    let f = fixture_with(
-        None,
-        HealthPolicy {
-            max_failures: 1,
-            ..HealthPolicy::default()
-        },
-    );
-    let down = Arc::new(CountingProvider::local());
+    let f = PlaybackFixture::empty(None).await;
+    let down = Arc::new(CountingSource::local());
     f.seed(
         "a-down",
         SourceKind::Local,
         down.clone(),
-        "m1",
+        MOVIE_ID,
         &[("d1", "alien.mkv", false)],
     )
     .await;
-    down.unreachable.store(true, Ordering::SeqCst);
-    let guarded = f.registry.provider("a-down").unwrap();
-    let _ = guarded
-        .read_at(&EntryRef::new("x").unwrap(), 0, &mut [])
-        .await;
+    f.take_offline("a-down", &down).await;
     f.seed(
         "b-up",
         SourceKind::Local,
-        Arc::new(CountingProvider::local()),
-        "m1",
+        Arc::new(CountingSource::local()),
+        MOVIE_ID,
         &[
             ("u1", "a-gone.mkv", true),
             ("u2", "b.mkv", false),
@@ -646,7 +435,7 @@ async fn the_file_is_a_present_one_on_the_most_reachable_source() {
     )
     .await;
 
-    f.service.play("m1").await.unwrap();
+    f.play(MOVIE_ID).await;
 
     assert_eq!(
         f.engine.commands()[1],
@@ -656,30 +445,30 @@ async fn the_file_is_a_present_one_on_the_most_reachable_source() {
 
 #[tokio::test]
 async fn a_work_without_a_present_file_is_missing() {
-    let f = fixture();
+    let f = PlaybackFixture::empty(None).await;
     f.seed(
-        "films",
+        SOURCE_ID,
         SourceKind::Local,
-        Arc::new(CountingProvider::local()),
-        "m1",
+        Arc::new(CountingSource::local()),
+        MOVIE_ID,
         &[("f1", "alien.mkv", true)],
     )
     .await;
-    assert_eq!(f.service.play("m1").await.unwrap_err().code, FILE_MISSING);
+    assert_eq!(f.play_error(MOVIE_ID).await.code, FILE_MISSING);
     assert!(f.engine.commands().is_empty());
 }
 
 #[tokio::test]
 async fn without_an_engine_playback_is_unavailable() {
-    let repos = MemoryRepositories::new(Arc::new(ManualClock::new(0))).repositories();
+    let f = PlaybackFixture::empty(None).await;
     let service = PlaybackService::new(
         None,
         watch::channel(false).1,
-        repos.media,
-        repos.sources,
-        registry(HealthPolicy::default()),
+        f.repos.media.clone(),
+        f.repos.sources.clone(),
+        f.registry.clone(),
         None,
-        Arc::new(RecordingUiBridge::default()),
+        f.ui.clone(),
     );
     assert_eq!(
         service.play("m1").await.unwrap_err().code,
@@ -690,8 +479,7 @@ async fn without_an_engine_playback_is_unavailable() {
 
 #[tokio::test]
 async fn a_dead_engine_shows_as_unavailable() {
-    let f = fixture();
-    f.seed_local().await;
+    let f = PlaybackFixture::new().await;
     f.start();
     f.engine.stop();
     let state = f.reach(|s| s.status == PlaybackStatus::Error).await;
@@ -704,7 +492,7 @@ async fn a_dead_engine_shows_as_unavailable() {
 
 #[tokio::test]
 async fn controls_need_an_open_file() {
-    let f = fixture();
+    let f = PlaybackFixture::new().await;
     assert_eq!(f.service.pause().await.unwrap_err().code, NOT_PLAYING);
     assert_eq!(
         f.service.toggle_pause().await.unwrap_err().code,
@@ -723,11 +511,10 @@ async fn controls_need_an_open_file() {
 
 #[tokio::test]
 async fn pause_resume_and_toggle_go_to_the_engine() {
-    let f = fixture();
-    f.seed_local().await;
+    let f = PlaybackFixture::new().await;
     f.start();
     f.service.play("m1").await.unwrap();
-    f.loaded();
+    f.engine.open_current();
     f.reach(|s| s.status == PlaybackStatus::Playing).await;
 
     f.service.pause().await.unwrap();
@@ -745,13 +532,12 @@ async fn pause_resume_and_toggle_go_to_the_engine() {
 
 #[tokio::test]
 async fn seeking_is_clamped_to_the_file() {
-    let f = fixture();
-    f.seed_local().await;
+    let f = PlaybackFixture::new().await;
     f.start();
     f.service.play("m1").await.unwrap();
-    f.loaded();
+    f.engine.open_current();
     f.engine.emit(PlayerEvent::Duration(100.0));
-    f.engine.emit(PlayerEvent::Position(30.0));
+    f.engine.advance_to(30.0);
     f.reach(|s| s.position_ms == 30_000 && s.duration_ms == Some(100_000))
         .await;
 
@@ -794,7 +580,7 @@ async fn seeking_is_clamped_to_the_file() {
 
 #[tokio::test]
 async fn volume_is_clamped_and_kept_in_the_state() {
-    let f = fixture();
+    let f = PlaybackFixture::new().await;
     f.service.set_volume(150).await.unwrap();
     assert_eq!(f.engine.commands(), [PlayerCommand::SetVolume(100.0)]);
     f.service.set_volume(30).await.unwrap();
@@ -803,17 +589,16 @@ async fn volume_is_clamped_and_kept_in_the_state() {
 
 #[tokio::test]
 async fn a_slow_subscriber_only_sees_the_latest_state() {
-    let f = fixture();
-    f.seed_local().await;
+    let f = PlaybackFixture::new().await;
     f.start();
     f.service.play("m1").await.unwrap();
-    f.loaded();
+    f.engine.open_current();
     f.reach(|s| s.is_open()).await;
     let mut slow = f.service.subscribe();
     slow.borrow_and_update();
 
     for second in 1..=200 {
-        f.engine.emit(PlayerEvent::Position(f64::from(second)));
+        f.engine.advance_to(f64::from(second));
     }
     f.reach(|s| s.position_ms == 200_000).await;
 
@@ -825,18 +610,16 @@ async fn a_slow_subscriber_only_sees_the_latest_state() {
 
 #[tokio::test(start_paused = true)]
 async fn progress_reaches_the_interface_rate_limited_and_ends_on_the_latest() {
-    let f = fixture();
-    f.seed_local().await;
+    let f = PlaybackFixture::new().await;
     f.start();
     f.service.play("m1").await.unwrap();
-    f.loaded();
+    f.engine.open_current();
     f.reach(|s| s.is_open()).await;
     tokio::time::sleep(UI_PROGRESS_INTERVAL).await;
     let before = f.playback_events().len();
 
     for tenth in 1..=20 {
-        f.engine
-            .emit(PlayerEvent::Position(f64::from(tenth) / 10.0));
+        f.engine.advance_to(f64::from(tenth) / 10.0);
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     tokio::time::sleep(UI_PROGRESS_INTERVAL).await;
@@ -847,7 +630,7 @@ async fn progress_reaches_the_interface_rate_limited_and_ends_on_the_latest() {
     assert_eq!(progress.last().unwrap().position_ms, 2_000);
 
     // Any other change goes out at once.
-    f.engine.emit(PlayerEvent::Position(2.1));
+    f.engine.advance_to(2.1);
     tokio::time::sleep(Duration::from_millis(1)).await;
     f.engine.emit(PlayerEvent::Paused(true));
     tokio::time::sleep(Duration::from_millis(1)).await;
@@ -860,25 +643,24 @@ async fn progress_reaches_the_interface_rate_limited_and_ends_on_the_latest() {
 
 #[tokio::test(start_paused = true)]
 async fn video_activity_follows_the_open_file_and_the_renderer() {
-    let f = fixture();
+    let f = PlaybackFixture::new().await;
     f.drawn.send_replace(false);
-    f.seed_local().await;
     f.start();
     f.service.play("m1").await.unwrap();
-    f.loaded();
-    settle().await;
+    f.engine.open_current();
+    f.settle().await;
     assert!(!f.service.state().video_active);
 
     f.drawn.send_replace(true);
-    settle().await;
+    f.settle().await;
     assert!(f.service.state().video_active);
     f.drawn.send_replace(false);
-    settle().await;
+    f.settle().await;
     assert!(!f.service.state().video_active);
     f.drawn.send_replace(true);
-    settle().await;
-    f.ended(EndReason::Eof);
-    settle().await;
+    f.settle().await;
+    f.engine.finish(EndReason::Eof);
+    f.settle().await;
 
     let active: Vec<bool> = f.playback_events().iter().map(|s| s.video_active).collect();
     let mut changes = active.clone();
@@ -888,7 +670,7 @@ async fn video_activity_follows_the_open_file_and_the_renderer() {
 
 #[tokio::test]
 async fn a_file_outside_the_library_plays_without_a_work() {
-    let f = fixture();
+    let f = PlaybackFixture::new().await;
     f.start();
     f.service
         .play_file(PlayTarget::file("/tmp/essai.mkv").unwrap())
@@ -898,23 +680,23 @@ async fn a_file_outside_the_library_plays_without_a_work() {
         f.engine.commands()[1],
         load(f.engine.last_load(), "/tmp/essai.mkv")
     );
-    f.loaded();
+    f.engine.open_current();
     let state = f.reach(|s| s.status == PlaybackStatus::Playing).await;
     assert_eq!((state.media_item_id, state.title), (None, None));
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_file_the_service_did_not_load_changes_nothing() {
-    let f = fixture();
+    let f = PlaybackFixture::new().await;
     f.start();
     f.engine.emit(PlayerEvent::FileLoaded(LoadId(99)));
-    settle().await;
+    f.settle().await;
     assert_eq!(f.service.state(), PlaybackState::default());
 }
 
 #[tokio::test]
 async fn shutdown_ends_run() {
-    let f = fixture();
+    let f = PlaybackFixture::new().await;
     let run = tokio::spawn(f.service.clone().run());
     f.service.shutdown();
     tokio::time::timeout(Duration::from_secs(5), run)
