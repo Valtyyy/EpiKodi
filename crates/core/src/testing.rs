@@ -2,9 +2,11 @@
 
 pub mod contract;
 mod metadata;
+mod music_metadata;
 mod repositories;
 
 pub use metadata::MemoryMetadataProvider;
+pub use music_metadata::MemoryMusicMetadataProvider;
 pub use repositories::MemoryRepositories;
 
 use std::collections::BTreeMap;

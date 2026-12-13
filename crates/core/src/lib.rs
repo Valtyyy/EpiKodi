@@ -7,6 +7,7 @@ pub mod error;
 pub mod events;
 pub mod input;
 pub mod metadata;
+pub mod music_metadata;
 pub mod ping;
 pub mod player;
 pub mod recognition;
@@ -33,6 +34,10 @@ pub use input::{InputAction, InputService};
 pub use metadata::{
     CastMember, EpisodeDetails, Genre, MetadataError, MetadataProvider, MovieDetails, MovieSummary,
     ProviderId, SeasonDetails, SeasonSummary, SeriesDetails, SeriesSummary,
+};
+pub use music_metadata::{
+    ArtistRef, CoverArt, MusicMetadataProvider, RecordingMatch, ReleaseDetails, ReleaseMatch,
+    ReleaseTrack,
 };
 pub use ping::{PingReply, PingService};
 pub use player::{

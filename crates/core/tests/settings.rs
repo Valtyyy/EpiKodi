@@ -418,3 +418,31 @@ async fn metadata_language_and_region_are_choices_applied_hot() {
     assert_eq!(unknown.field.as_deref(), Some("metadata.region"));
     assert_eq!(svc.current().metadata_region, "FR");
 }
+
+#[tokio::test]
+async fn musicbrainz_contact_is_a_bounded_text_applied_hot() {
+    let (svc, _fx) = service().await;
+    let mut view = svc.view();
+    assert_eq!(svc.current().musicbrainz_contact, "");
+
+    svc.update(change(
+        "metadata.musicbrainz_contact",
+        SettingValue::Text("me@example.org".into()),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(view.changed().await.musicbrainz_contact, "me@example.org");
+
+    let too_long = svc
+        .update(change(
+            "metadata.musicbrainz_contact",
+            SettingValue::Text("x".repeat(201)),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        too_long.field.as_deref(),
+        Some("metadata.musicbrainz_contact")
+    );
+    assert_eq!(svc.current().musicbrainz_contact, "me@example.org");
+}

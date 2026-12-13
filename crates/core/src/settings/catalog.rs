@@ -168,6 +168,19 @@ settings_catalog! {
         apply: NextOperation,
         visible: true,
     };
+    musicbrainz_contact: String = String::new() => {
+        key: "metadata.musicbrainz_contact",
+        section: "Métadonnées",
+        label: "Contact MusicBrainz",
+        description: Some(
+            "Adresse e-mail ou site web joint à chaque requête MusicBrainz, comme l'exigent \
+             ses conditions d'usage. Vide : l'adresse du projet est utilisée."
+        ),
+        kind: SettingKind::Text { max_len: 200 },
+        unit: None::<&str>,
+        apply: NextOperation,
+        visible: true,
+    };
     scan_parallelism: u32 = 2 => {
         key: "library.scan_parallelism",
         section: "Bibliothèque",
