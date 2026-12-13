@@ -11,6 +11,7 @@ import type {
   MovieQuery,
   MovieView,
   Page,
+  PlaybackState,
   SeasonView,
   SecretKey,
   SecretStatus,
@@ -227,6 +228,21 @@ const notFound = (what: string, id: string): AppError => ({
   message: `${what} introuvable : ${id}`,
 });
 
+/** Same as Rust's `PlaybackState::default()`. */
+const IDLE_PLAYBACK: PlaybackState = {
+  status: "idle",
+  media_item_id: null,
+  title: null,
+  kind: null,
+  position_ms: 0,
+  duration_ms: null,
+  volume: 100,
+  video_active: false,
+  error: null,
+};
+
+const notPlaying = (): AppError => ({ code: "not_playing", message: "Aucune lecture en cours." });
+
 /** Specials (season 0) last, like the SQL of `MediaRepository::series_detail`. */
 function orderedSeasons(series: FakeSeries): FakeSeason[] {
   return series.seasons
@@ -422,6 +438,8 @@ export function createFakeApiClient(
   const secretValues = new Map<SecretKey, string>();
   const uiListeners = new Set<(event: UiEvent) => void>();
   const inputs: InputAction[] = [];
+  let playback: PlaybackState = structuredClone(IDLE_PLAYBACK);
+  const playRequests: string[] = [];
 
   const snap = () => structuredClone(snapshot);
   const setStatus = (key: SecretKey, patch: Partial<SecretStatus>): SecretStatus => {
@@ -458,6 +476,31 @@ export function createFakeApiClient(
     if (password === undefined && !stored) throw missingPassword();
   };
 
+  // Plays the backend's part: the state changes and a `playback` event goes out.
+  const setPlayback = (next: PlaybackState) => {
+    playback = structuredClone(next);
+    const event: UiEvent = { type: "playback", state: structuredClone(next) };
+    uiListeners.forEach((l) => l(event));
+  };
+  const isOpen = () => playback.status === "playing" || playback.status === "paused";
+  // The fake has no engine: a work starts playing at once, its video drawn.
+  const findWork = (id: string): Pick<PlaybackState, "title" | "kind" | "duration_ms"> | null => {
+    const movie = movieViews.find((m) => m.id === id);
+    if (movie) return { title: movie.title, kind: "movie", duration_ms: null };
+    const episode = seriesList
+      .flatMap((s) => s.seasons)
+      .flatMap((s) => s.episodes)
+      .find((e) => e.id === id);
+    if (episode) return { title: episode.title, kind: "episode", duration_ms: episode.duration_ms };
+    const track = albumList.flatMap((a) => a.tracks).find((t) => t.id === id);
+    if (track) return { title: track.title, kind: "track", duration_ms: track.duration_ms };
+    return null;
+  };
+  const setPaused = (paused: boolean) => {
+    if (!isOpen()) throw notPlaying();
+    setPlayback({ ...playback, status: paused ? "paused" : "playing" });
+  };
+
   const client: TvApiClient & {
     _secretValue(key: SecretKey): string | undefined;
     /** Password stored for a source, for tests only: never returned by the client. */
@@ -486,8 +529,11 @@ export function createFakeApiClient(
     _failMusic(error: AppError | null): void;
     /** Actions received by `sendInput`, oldest first. */
     _inputs(): InputAction[];
+    /** Media ids received by `play`, oldest first. */
+    _playRequests(): string[];
     /** Plays the backend's part: sends an event as `UiBridge` would (a `source_health`
-     * event also updates what `getSourceHealth` returns, like the registry). */
+     * event also updates what `getSourceHealth` returns, like the registry, and a `playback`
+     * event what `getPlaybackState` returns). */
     _emitUiEvent(event: UiEvent): void;
   } = {
     sendInput: async (action) => {
@@ -637,9 +683,44 @@ export function createFakeApiClient(
       if (!album) throw notFound("Album", albumId);
       return { album: albumCard(album), tracks: orderedTracks(album) } satisfies AlbumDetailView;
     },
+    getPlaybackState: async () => structuredClone(playback),
+    play: async (mediaItemId) => {
+      playRequests.push(mediaItemId);
+      const work = findWork(mediaItemId);
+      if (!work) throw notFound("Média", mediaItemId);
+      setPlayback({
+        ...IDLE_PLAYBACK,
+        ...work,
+        status: "playing",
+        media_item_id: mediaItemId,
+        volume: playback.volume,
+        video_active: true,
+      });
+    },
+    pause: async () => setPaused(true),
+    resume: async () => setPaused(false),
+    togglePause: async () => setPaused(playback.status !== "paused"),
+    stop: async () => setPlayback({ ...IDLE_PLAYBACK, volume: playback.volume }),
+    seek: async (to) => {
+      if (!isOpen()) throw notPlaying();
+      const seconds =
+        to.mode === "absolute" ? to.seconds : playback.position_ms / 1000 + to.seconds;
+      if (!Number.isFinite(seconds)) throw invalid("seconds", "Position invalide.");
+      let ms = Math.max(0, Math.round(seconds * 1000));
+      if (playback.duration_ms !== null) ms = Math.min(ms, playback.duration_ms);
+      setPlayback({ ...playback, position_ms: ms });
+    },
+    setVolume: async (volume) => {
+      setPlayback({ ...playback, volume: Math.min(Math.max(Math.round(volume), 0), 100) });
+    },
     onUiEvent: (listener) => {
       uiListeners.add(listener);
-      return () => uiListeners.delete(listener);
+      return Object.assign(
+        () => {
+          uiListeners.delete(listener);
+        },
+        { ready: Promise.resolve() },
+      );
     },
     _secretValue: (key) => secretValues.get(key),
     _sourcePassword: (sourceId) => sourcePasswords.get(sourceId),
@@ -671,6 +752,7 @@ export function createFakeApiClient(
       musicError = error && structuredClone(error);
     },
     _inputs: () => [...inputs],
+    _playRequests: () => [...playRequests],
     _emitUiEvent: (event) => {
       if (event.type === "source_health") {
         const status = { source_id: event.source_id, health: event.health };
@@ -678,6 +760,7 @@ export function createFakeApiClient(
         if (i >= 0) sourceHealth[i] = status;
         else sourceHealth.push(status);
       }
+      if (event.type === "playback") playback = structuredClone(event.state);
       uiListeners.forEach((l) => l(event));
     },
   };

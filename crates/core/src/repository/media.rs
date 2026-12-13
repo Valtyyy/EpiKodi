@@ -1,11 +1,15 @@
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     AlbumDetailView, AlbumQuery, AlbumView, AppError, ArtistQuery, ArtistView, AudioTags,
     EpisodeView, MovieQuery, MovieRow, Page, SeriesDetailView, SeriesQuery, SeriesView,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum MediaKind {
     Movie,
     Episode,
@@ -106,6 +110,10 @@ pub trait MediaRepository: Send + Sync {
     /// another, which may be about to restore one of its files. Returns the
     /// number of files deleted.
     async fn purge_missing(&self, source_id: &str, cutoff_ms: u64) -> Result<u64, AppError>;
+
+    /// Files linked to a work, missing ones included, ordered by source then
+    /// path. Empty if the work has none or does not exist.
+    async fn list_item_files(&self, item_id: &str) -> Result<Vec<MediaFile>, AppError>;
 
     /// Stored tags of a file, `None` if it has none or does not exist.
     async fn audio_tags(&self, file_id: &str) -> Result<Option<AudioTags>, AppError>;

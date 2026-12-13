@@ -10,12 +10,12 @@ use infra::{
 use om_core::{
     AppError, ArtworkStore, Clock, CredentialStore, EnrichmentService, Environment, EventBus,
     HealthPolicy, InputService, LibraryService, MetadataProvider, MusicMetadataProvider,
-    PingService, PlayerEngine, Repositories, ScanService, SecretStore, SettingWarning,
-    SettingsService, SettingsView, SourceRegistry, SourceService, UiBridge,
+    PingService, PlaybackService, PlayerEngine, Repositories, ScanService, SecretStore,
+    SettingWarning, SettingsService, SettingsView, SourceRegistry, SourceService, UiBridge,
 };
 use player_mpv::{MpvEngine, MpvOptions, VideoOutput};
 use tauri::Manager;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 
 use crate::ui_bridge::TauriUiBridge;
 
@@ -30,6 +30,7 @@ pub struct Services {
     pub input: InputService,
     pub library: LibraryService,
     pub ping: PingService,
+    pub playback: PlaybackService,
     pub registry: SourceRegistry,
     pub scan: ScanService,
     pub settings: SettingsService,
@@ -44,9 +45,26 @@ pub struct Metadata {
     pub artwork: Arc<dyn ArtworkStore>,
 }
 
-/// The playback engine and the right to draw its video, for the window.
+/// The playback engine as `PlaybackService` gets it.
+pub struct Player {
+    /// `None` when libmpv could not start: playback commands then fail with
+    /// `player_unavailable` (§9).
+    pub engine: Option<Arc<dyn PlayerEngine>>,
+    /// Whether the video surface draws the video; `false` for good without one.
+    pub video_drawn: watch::Receiver<bool>,
+}
+
+impl Player {
+    pub fn none() -> Self {
+        Self {
+            engine: None,
+            video_drawn: watch::channel(false).1,
+        }
+    }
+}
+
+/// The right to draw the engine's video, for the window.
 pub struct Video {
-    pub engine: Arc<dyn PlayerEngine>,
     pub output: VideoOutput,
 }
 
@@ -57,28 +75,29 @@ pub async fn build_for_app<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<(Services, Option<Video>), AppError> {
     let ui: Arc<dyn UiBridge> = Arc::new(TauriUiBridge::new(app));
-    let services = build(data_dir, ui.clone()).await?;
-    Ok((services, start_player(ui)))
+    let (player, video) = start_player();
+    let services = build(data_dir, ui, player).await?;
+    Ok((services, video))
 }
 
 /// §9: the app starts without playback rather than not at all.
-fn start_player(ui: Arc<dyn UiBridge>) -> Option<Video> {
+fn start_player() -> (Player, Option<Video>) {
     let engine = match MpvEngine::start(MpvOptions::default()) {
         Ok(engine) => engine,
         Err(e) => {
             eprintln!("lecteur indisponible : {e}");
-            return None;
+            return (Player::none(), None);
         }
     };
-    let output = engine.video_output()?;
+    let output = engine.video_output();
     let video_drawn = engine.video_drawn();
     let engine: Arc<dyn PlayerEngine> = Arc::new(engine);
-    tauri::async_runtime::spawn(om_core::report_playback_activity(
-        engine.subscribe(),
+    let video = output.map(|output| Video { output });
+    let player = Player {
+        engine: Some(engine),
         video_drawn,
-        ui,
-    ));
-    Some(Video { engine, output })
+    };
+    (player, video)
 }
 
 /// Builds the service graph with the real port implementations.
@@ -87,7 +106,11 @@ fn start_player(ui: Arc<dyn UiBridge>) -> Option<Video> {
 /// repository lives in a throw-away in-memory database and the user is warned
 /// that changes will not be kept. Only a broken SQLite build, where even that
 /// fails, stops the startup.
-pub async fn build(data_dir: &Path, ui: Arc<dyn UiBridge>) -> Result<Services, AppError> {
+pub async fn build(
+    data_dir: &Path,
+    ui: Arc<dyn UiBridge>,
+    player: Player,
+) -> Result<Services, AppError> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let (repos, warnings) = match open_database(data_dir, clock.clone()).await {
         Ok(repos) => (repos, Vec::new()),
@@ -143,6 +166,7 @@ pub async fn build(data_dir: &Path, ui: Arc<dyn UiBridge>) -> Result<Services, A
                 }
             },
         },
+        player,
     )
     .await)
 }
@@ -158,6 +182,7 @@ async fn open_database(data_dir: &Path, clock: Arc<dyn Clock>) -> Result<Reposit
 /// services as those services are added (EPIC 05 onwards). `metadata`
 /// receives the settings view because the providers and the store read the
 /// network timeout, language and contact from it.
+#[allow(clippy::too_many_arguments)]
 async fn assemble(
     repos: Repositories,
     env: Arc<dyn Environment>,
@@ -166,6 +191,7 @@ async fn assemble(
     ui: Arc<dyn UiBridge>,
     warnings: Vec<SettingWarning>,
     metadata: impl FnOnce(SettingsView) -> Metadata,
+    player: Player,
 ) -> Services {
     let events = EventBus::new();
     let settings =
@@ -199,6 +225,17 @@ async fn assemble(
         Arc::new(SystemClock),
         events.clone(),
     );
+    // No stream gateway yet (#63): share files are refused with
+    // `smb_playback_unavailable`, never handed to mpv as `smb://`.
+    let playback = PlaybackService::new(
+        player.engine,
+        player.video_drawn,
+        repos.media.clone(),
+        repos.sources.clone(),
+        registry.clone(),
+        None,
+        ui.clone(),
+    );
     let scan = ScanService::new(
         registry.clone(),
         repos.sources,
@@ -230,6 +267,7 @@ async fn assemble(
         input: InputService::new(ui),
         library,
         ping: PingService::new(Arc::new(SystemClock), events.clone()),
+        playback,
         registry,
         scan,
         settings,
@@ -248,6 +286,7 @@ pub fn register<R: tauri::Runtime>(app: &impl Manager<R>, services: Services) {
         input,
         library,
         ping,
+        playback,
         registry,
         scan,
         settings,
@@ -260,6 +299,7 @@ pub fn register<R: tauri::Runtime>(app: &impl Manager<R>, services: Services) {
     app.manage(input);
     app.manage(library);
     app.manage(ping);
+    app.manage(playback);
     app.manage(registry);
     app.manage(scan);
     app.manage(settings);
@@ -295,6 +335,7 @@ mod tests {
             Arc::new(RecordingUiBridge::default()),
             Vec::new(),
             fakes,
+            Player::none(),
         )
         .await;
         register(&app, services);
@@ -315,6 +356,10 @@ mod tests {
             "LibraryService"
         );
         assert!(app.try_state::<PingService>().is_some(), "PingService");
+        assert!(
+            app.try_state::<PlaybackService>().is_some(),
+            "PlaybackService"
+        );
         assert!(app.try_state::<ScanService>().is_some(), "ScanService");
         assert!(
             app.try_state::<SettingsService>().is_some(),
@@ -354,6 +399,7 @@ mod tests {
             Arc::new(RecordingUiBridge::default()),
             Vec::new(),
             fakes,
+            Player::none(),
         )
         .await;
         assert!(services.registry.provider("films").is_some());
@@ -389,6 +435,7 @@ mod tests {
             Arc::new(RecordingUiBridge::default()),
             Vec::new(),
             fakes,
+            Player::none(),
         )
         .await;
         let scan = services.scan.clone();
@@ -439,6 +486,7 @@ mod tests {
             Arc::new(RecordingUiBridge::default()),
             Vec::new(),
             fakes,
+            Player::none(),
         )
         .await;
         let report = services.scan.rescan("films").await;
@@ -457,6 +505,75 @@ mod tests {
             .unwrap();
         assert!(job.is_some());
     }
+
+    /// From a scanned local file to the engine, through the command, the
+    /// registered local provider and the library: mpv gets the absolute path.
+    #[tokio::test]
+    async fn play_command_loads_the_absolute_path_of_a_scanned_file() {
+        use om_core::testing::ScriptedPlayerEngine;
+        use om_core::{PlayerCommand, PlayerEvent};
+
+        let dir = std::env::temp_dir().join(format!("om-play-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Films")).unwrap();
+        std::fs::write(dir.join("Films").join("Alien (1979).mkv"), b"x").unwrap();
+        let repos = MemoryRepositories::new(Arc::new(ManualClock::new(0))).repositories();
+        repos
+            .sources
+            .insert(om_core::NewSource {
+                id: "films".into(),
+                kind: SourceKind::Local,
+                name: "Films".into(),
+                location: dir.to_string_lossy().into_owned(),
+                credential_ref: None,
+            })
+            .await
+            .unwrap();
+        let engine = Arc::new(ScriptedPlayerEngine::default());
+        let app = tauri::test::mock_app();
+        let services = assemble(
+            repos.clone(),
+            Arc::new(MemoryEnvironment::default()),
+            Arc::new(MemorySecretStore::default()),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(RecordingUiBridge::default()),
+            Vec::new(),
+            fakes,
+            Player {
+                engine: Some(engine.clone()),
+                video_drawn: tokio::sync::watch::channel(true).1,
+            },
+        )
+        .await;
+        services.scan.rescan("films").await.unwrap();
+        tokio::spawn(services.playback.clone().run());
+        register(&app, services);
+        let item = repos.media.list_files("films").await.unwrap()[0]
+            .media_item_id
+            .clone()
+            .unwrap();
+
+        let played = crate::commands::playback::play(app.state(), item).await;
+        let expected = dir
+            .join("Films")
+            .join("Alien (1979).mkv")
+            .canonicalize()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        played.unwrap();
+        let Some(PlayerCommand::Load { load, target, .. }) = engine.commands().pop() else {
+            panic!("{:?}", engine.commands());
+        };
+        assert_eq!(target.to_mpv_arg(), expected.to_str().unwrap());
+
+        engine.emit(PlayerEvent::FileLoaded(load));
+        let mut states = app.state::<PlaybackService>().subscribe();
+        let state = states.wait_for(|s| s.is_open()).await.unwrap().clone();
+        assert_eq!(state.title.as_deref(), Some("Alien"));
+        let snapshot = crate::commands::playback::get_playback_state(app.state())
+            .await
+            .unwrap();
+        assert!(snapshot.video_active);
+    }
 }
 
 #[cfg(test)]
@@ -469,9 +586,13 @@ mod fallback_tests {
         // A regular file where the data directory should be: creation fails.
         let blocker = std::env::temp_dir().join(format!("om-blocker-{}", std::process::id()));
         std::fs::write(&blocker, b"x").unwrap();
-        let services = build(&blocker.join("sub"), Arc::new(RecordingUiBridge::default()))
-            .await
-            .unwrap();
+        let services = build(
+            &blocker.join("sub"),
+            Arc::new(RecordingUiBridge::default()),
+            Player::none(),
+        )
+        .await
+        .unwrap();
         let snapshot = services.settings.snapshot().await;
         std::fs::remove_file(&blocker).unwrap();
         let w = snapshot
@@ -504,7 +625,7 @@ mod artwork_tests {
     #[tokio::test]
     async fn real_store_keeps_images_in_the_data_directory() {
         let dir = std::env::temp_dir().join(format!("om-artwork-{}", std::process::id()));
-        let services = build(&dir, Arc::new(RecordingUiBridge::default()))
+        let services = build(&dir, Arc::new(RecordingUiBridge::default()), Player::none())
             .await
             .unwrap();
         let stored = services

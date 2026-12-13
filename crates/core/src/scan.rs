@@ -1053,6 +1053,9 @@ mod tests {
         async fn list_files(&self, source_id: &str) -> Result<Vec<MediaFile>, AppError> {
             self.0.list_files(source_id).await
         }
+        async fn list_item_files(&self, item_id: &str) -> Result<Vec<MediaFile>, AppError> {
+            self.0.list_item_files(item_id).await
+        }
         async fn upsert_files(
             &self,
             source_id: &str,

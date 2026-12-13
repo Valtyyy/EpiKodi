@@ -22,7 +22,7 @@ use futures_util::stream::{self, BoxStream};
 
 use crate::{
     AppError, AudioTagReader, AudioTags, Clock, CredentialRef, CredentialStore, EntryRef,
-    Environment, PlaybackLocator, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent,
+    Environment, LoadId, PlaybackLocator, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent,
     ProviderCredential, SecretError, SecretKey, SecretStore, SecretValue, SettingsRepository,
     SourceEntry, SourceError, SourceHealth, SourceKind, SourceProvider, SourceProviderFactory,
     UiBridge, UiEvent,
@@ -508,7 +508,8 @@ impl AudioTagReader for MemoryTagReader {
 }
 
 /// `PlayerEngine` driven by the test: records every command and emits events
-/// on demand, without libmpv or GTK.
+/// on demand, without libmpv or GTK. Like the real engine, events about a
+/// file carry the `LoadId` of the `Load` that opened it: `loads` gives them.
 pub struct ScriptedPlayerEngine {
     commands: Mutex<Vec<PlayerCommand>>,
     events: tokio::sync::broadcast::Sender<PlayerEvent>,
@@ -529,6 +530,22 @@ impl ScriptedPlayerEngine {
     /// Commands received so far, in order.
     pub fn commands(&self) -> Vec<PlayerCommand> {
         self.commands.lock().unwrap().clone()
+    }
+
+    /// The identity of every `Load` received so far, in order.
+    pub fn loads(&self) -> Vec<LoadId> {
+        self.commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                PlayerCommand::Load { load, .. } => Some(load),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The latest `Load`'s identity. Panics if none was received.
+    pub fn last_load(&self) -> LoadId {
+        *self.loads().last().expect("a Load was sent")
     }
 
     /// Publishes an event as if the engine had produced it.

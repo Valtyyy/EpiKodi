@@ -56,6 +56,7 @@ macro_rules! repository_contract_tests {
             audio_tags_follow_the_version_of_their_file,
             deleting_a_source_removes_its_files,
             items_insert_get_and_link,
+            item_files_are_listed_by_source_then_path,
             progress_save_get_clear,
             devices_lifecycle,
             devices_reject_duplicate_id_or_token,
@@ -533,6 +534,52 @@ where
     // Both unknown: the file is reported, by every implementation.
     let err = repos.media.link_file("nope", "nope").await.unwrap_err();
     assert!(err.message.starts_with("Fichier"), "{err:?}");
+}
+
+pub async fn item_files_are_listed_by_source_then_path<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, _) = setup(make).await;
+    repos.media.insert_item(movie("m1")).await.unwrap();
+    repos.media.insert_item(movie("m2")).await.unwrap();
+    for id in ["b", "a"] {
+        repos.sources.insert(local(id, id)).await.unwrap();
+    }
+    repos
+        .media
+        .upsert_files("b", 1, &[file("b1", "z.mkv", 1), file("b2", "a.mkv", 1)])
+        .await
+        .unwrap();
+    repos
+        .media
+        .upsert_files(
+            "a",
+            1,
+            &[file("a1", "y.mkv", 1), file("a2", "other.mkv", 1)],
+        )
+        .await
+        .unwrap();
+    for (file_id, item) in [("b1", "m1"), ("b2", "m1"), ("a1", "m1"), ("a2", "m2")] {
+        repos.media.link_file(file_id, item).await.unwrap();
+    }
+    repos.media.mark_missing("b", &ids(["b2"])).await.unwrap();
+
+    let files = repos.media.list_item_files("m1").await.unwrap();
+    let listed: Vec<_> = files
+        .iter()
+        .map(|f| (f.id.as_str(), f.missing_since_ms.is_some()))
+        .collect();
+    assert_eq!(listed, [("a1", false), ("b2", true), ("b1", false)]);
+    assert!(
+        repos
+            .media
+            .list_item_files("nope")
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 pub async fn progress_save_get_clear<F, Fut>(make: F)

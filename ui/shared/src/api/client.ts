@@ -10,12 +10,14 @@ import type {
   MovieQuery,
   MovieView,
   Page,
+  PlaybackState,
   ScanReport,
   SeriesDetailView,
   SeriesQuery,
   SeriesView,
   SecretKey,
   SecretStatus,
+  SeekTo,
   SettingsPatch,
   SettingsSnapshot,
   SourceDraft,
@@ -23,6 +25,13 @@ import type {
   SourceView,
   UiEvent,
 } from "../index";
+
+/**
+ * What `onUiEvent` returns: call it to unsubscribe. `ready` resolves once the listener is
+ * registered (asynchronous over Tauri IPC): only an event emitted after that reaches it, so a
+ * snapshot meant to be followed by the events must be fetched after `ready`.
+ */
+export type UiEventSubscription = (() => void) & { readonly ready: Promise<void> };
 
 /**
  * What both the TV and the phone may ask of the backend, so a component written against
@@ -78,6 +87,26 @@ export interface TvApiClient extends ApiClient {
   listAlbums(query: AlbumQuery): Promise<Page<AlbumView>>;
   /** An album and its ordered tracks. Rejects with `not_found` for an unknown id. */
   albumDetail(albumId: string): Promise<AlbumDetailView>;
+  /**
+   * The shared playback state now, for a page that (re)subscribes late; changes then arrive
+   * as `playback` UI events.
+   */
+  getPlaybackState(): Promise<PlaybackState>;
+  /**
+   * Plays a work from the start. Rejects with `not_found`, `file_missing`, at once with
+   * `source_unreachable` when its source is known to be down (C6), and with
+   * `smb_playback_unavailable` for a share until the stream gateway exists.
+   */
+  play(mediaItemId: string): Promise<void>;
+  /** Rejects with `not_playing` when no file is open, like `resume`, `togglePause`, `seek`. */
+  pause(): Promise<void>;
+  resume(): Promise<void>;
+  togglePause(): Promise<void>;
+  stop(): Promise<void>;
+  /** Clamped to the file by the backend. */
+  seek(to: SeekTo): Promise<void>;
+  /** 0 to 100, clamped. */
+  setVolume(volume: number): Promise<void>;
   /** Events pushed by the backend (`UiBridge`). Returns the unsubscribe function. */
-  onUiEvent(listener: (event: UiEvent) => void): () => void;
+  onUiEvent(listener: (event: UiEvent) => void): UiEventSubscription;
 }

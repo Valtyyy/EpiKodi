@@ -259,6 +259,21 @@ impl MediaRepository for SqliteMediaRepository {
         .collect()
     }
 
+    async fn list_item_files(&self, item_id: &str) -> Result<Vec<MediaFile>, AppError> {
+        sqlx::query(
+            "SELECT id, source_id, media_item_id, rel_path, size, mtime, generation, missing_since, \
+             EXISTS (SELECT 1 FROM audio_tags WHERE file_id = media_file.id) AS has_audio_tags \
+             FROM media_file WHERE media_item_id = ?1 ORDER BY source_id, rel_path",
+        )
+        .bind(item_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?
+        .iter()
+        .map(file_from_row)
+        .collect()
+    }
+
     async fn upsert_files(
         &self,
         source_id: &str,

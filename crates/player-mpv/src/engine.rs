@@ -6,9 +6,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use libmpv2::events::{Event, PropertyData};
-use libmpv2::{Format, Mpv, mpv_end_file_reason, mpv_error};
-use om_core::{EndReason, PlayTarget, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent};
+use libmpv2::events::mpv_event_id;
+use libmpv2::{Format, Mpv, mpv_end_file_reason, mpv_error, mpv_format};
+use om_core::{
+    EndReason, LoadId, PlayTarget, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent,
+};
 use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::StartError;
@@ -259,8 +261,15 @@ impl Drop for Worker {
 /// An mpv event copied out of mpv's buffer, which the next `wait_event` reuses.
 enum Incoming {
     Shutdown,
+    /// mpv's playlist entry id of the file being opened.
+    StartFile(i64),
     FileLoaded,
-    EndFile(EndReason),
+    EndFile {
+        entry: i64,
+        reason: EndReason,
+        /// mpv error code, negative when `reason` is `Error`.
+        error: i32,
+    },
     PlaybackRestart,
     Position(f64),
     Duration(f64),
@@ -279,7 +288,12 @@ struct Worker {
     /// Mirrors `video.renderer` for `MpvEngine::video_drawn`.
     drawn: watch::Sender<bool>,
     /// The latest `Load` received while the gate was closed.
-    deferred: Option<(PlayTarget, Option<f64>)>,
+    deferred: Option<(LoadId, PlayTarget, Option<f64>)>,
+    /// mpv playlist entry of each `loadfile` not started yet. mpv plays its
+    /// entries in order: one that starts makes every older one obsolete.
+    loads: Vec<(i64, LoadId)>,
+    /// The entry between its `start-file` and its `end-file`.
+    playing: Option<(i64, LoadId)>,
 }
 
 /// A `Load` waits while a video surface was promised (`VideoOutput` taken)
@@ -313,6 +327,8 @@ impl Worker {
             video: VideoGate::default(),
             drawn,
             deferred: None,
+            loads: Vec::new(),
+            playing: None,
         }
     }
 
@@ -345,11 +361,22 @@ impl Worker {
         let mpv = &self.mpv;
         let result = match command {
             // Applied once the renderer exists (`video`).
-            PlayerCommand::Load { target, start_s } if self.video.closed() => {
-                self.deferred = Some((target, start_s));
-                Ok(())
+            PlayerCommand::Load {
+                load,
+                target,
+                start_s,
+            } if self.video.closed() => {
+                self.deferred = Some((load, target, start_s));
+                // Like `loadfile replace`: the file this load replaces stops
+                // now, not once the renderer is back (its state is no longer
+                // followed by anyone).
+                mpv.command("stop", &[])
             }
-            PlayerCommand::Load { target, start_s } => self.load(&target, start_s),
+            PlayerCommand::Load {
+                load,
+                target,
+                start_s,
+            } => self.load(load, &target, start_s),
             PlayerCommand::SetPaused(paused) => mpv.set_property("pause", paused),
             PlayerCommand::Seek { position_s } => {
                 let position = finite(position_s)?.max(0.0);
@@ -366,7 +393,12 @@ impl Worker {
         result.map_err(|e| PlayerError::Command(e.to_string()))
     }
 
-    fn load(&self, target: &PlayTarget, start_s: Option<f64>) -> libmpv2::Result<()> {
+    fn load(
+        &mut self,
+        load: LoadId,
+        target: &PlayTarget,
+        start_s: Option<f64>,
+    ) -> libmpv2::Result<()> {
         // A property rather than `loadfile`'s per-file options: their position
         // in the arguments changed in mpv 0.38 (new `index`), and Ubuntu 24.04
         // ships 0.37. Set on every load so a resume position never leaks to the
@@ -375,12 +407,23 @@ impl Worker {
             Some(s) if s.is_finite() && s > 0.0 => s.to_string(),
             _ => "none".to_owned(),
         };
+        self.mpv.set_property("start", start.as_str())?;
         self.mpv
-            .set_property("start", start.as_str())
-            .and_then(|()| {
-                self.mpv
-                    .command("loadfile", &[&target.to_mpv_arg(), "replace"])
-            })
+            .command("loadfile", &[&target.to_mpv_arg(), "replace"])?;
+        // `replace` leaves this file alone in the playlist, and this thread is
+        // mpv's only client: entry 0 is it. Its id comes back on `start-file`
+        // and `end-file`, which is how their events get their `LoadId`.
+        match self.mpv.get_property::<i64>("playlist/0/id") {
+            Ok(entry) => {
+                self.loads.push((entry, load));
+                Ok(())
+            }
+            Err(e) => {
+                // Untagged, its events would be ignored: do not play it at all.
+                let _ = self.mpv.command("stop", &[]);
+                Err(e)
+            }
+        }
     }
 
     fn video(&mut self, signal: VideoSignal) {
@@ -399,7 +442,7 @@ impl Worker {
         if !was_closed || self.video.closed() {
             return;
         }
-        let Some((target, start_s)) = self.deferred.take() else {
+        let Some((load, target, start_s)) = self.deferred.take() else {
             return;
         };
         if signal == VideoSignal::OutputDropped {
@@ -409,8 +452,14 @@ impl Worker {
                 "surface vidéo indisponible : lecture sans image".into(),
             ));
         }
-        if let Err(e) = self.load(&target, start_s) {
-            self.publish(PlayerEvent::Error(format!("{target} : {e}")));
+        // Its `send` already returned `Ok`: the failure can only be reported
+        // as the end of that load, like a file mpv fails to open.
+        if let Err(e) = self.load(load, &target, start_s) {
+            self.publish(PlayerEvent::EndFile {
+                load,
+                reason: EndReason::Error,
+                error: Some(format!("{target} : {e}")),
+            });
         }
     }
 
@@ -419,16 +468,35 @@ impl Worker {
         // Cleared before reading, so an event queued meanwhile wakes us again.
         self.pending.store(false, Ordering::Release);
         loop {
-            let incoming = match self.mpv.wait_event(0.0) {
-                None => return true,
-                Some(event) => incoming(event),
+            let Some(incoming) = self.next_event() else {
+                return true;
             };
             match incoming {
                 Incoming::Shutdown => return false,
-                Incoming::FileLoaded => self.publish(PlayerEvent::FileLoaded),
-                Incoming::EndFile(reason) => {
+                Incoming::StartFile(entry) => {
+                    self.playing = self.loads.iter().find(|(id, _)| *id == entry).copied();
+                    self.loads.retain(|(id, _)| *id > entry);
+                }
+                Incoming::FileLoaded => {
+                    if let Some((_, load)) = self.playing {
+                        self.publish(PlayerEvent::FileLoaded(load));
+                    }
+                }
+                Incoming::EndFile {
+                    entry,
+                    reason,
+                    error,
+                } => {
                     self.flush_position();
-                    self.publish(PlayerEvent::EndFile(reason));
+                    let playing = self.playing.take();
+                    // Every entry is one of this engine's loads.
+                    if let Some((_, load)) = playing.filter(|(id, _)| *id == entry) {
+                        self.publish(PlayerEvent::EndFile {
+                            load,
+                            reason,
+                            error: (error < 0).then(|| describe(error)),
+                        });
+                    }
                 }
                 Incoming::PlaybackRestart => self.flush_position(),
                 Incoming::Position(position) => self.position(position),
@@ -438,12 +506,8 @@ impl Worker {
                     self.flush_position();
                     self.publish(PlayerEvent::Paused(paused));
                 }
-                Incoming::Failed(message) => {
-                    // Only synchronous commands are used, so the only event that
-                    // carries an error is `end-file`: report it as one too.
-                    self.publish(PlayerEvent::Error(message));
-                    self.publish(PlayerEvent::EndFile(EndReason::Error));
-                }
+                // Only synchronous commands are used: no reply event fails.
+                Incoming::Failed(message) => self.publish(PlayerEvent::Error(message)),
                 Incoming::Ignored => {}
             }
         }
@@ -479,25 +543,67 @@ impl Worker {
     }
 }
 
-fn incoming(event: libmpv2::Result<Event<'_>>) -> Incoming {
-    match event {
-        Ok(Event::Shutdown) => Incoming::Shutdown,
-        Ok(Event::FileLoaded) => Incoming::FileLoaded,
-        Ok(Event::EndFile(reason)) => Incoming::EndFile(end_reason(reason)),
-        Ok(Event::PlaybackRestart) => Incoming::PlaybackRestart,
-        Ok(Event::PropertyChange {
-            change,
-            reply_userdata,
-            ..
-        }) => match (reply_userdata, change) {
-            (OBS_TIME_POS, PropertyData::Double(v)) => Incoming::Position(v),
-            (OBS_DURATION, PropertyData::Double(v)) => Incoming::Duration(v),
-            (OBS_PAUSE, PropertyData::Flag(v)) => Incoming::Paused(v),
-            // `None` while no file is loaded.
+impl Worker {
+    /// Next event of mpv's queue, without waiting; `None` once it is empty.
+    ///
+    /// Read from the raw `mpv_event`: libmpv2's `Event` drops the playlist
+    /// entry id of `start-file` and `end-file`, and turns a failed `end-file`
+    /// into an error without its reason or entry.
+    fn next_event(&mut self) -> Option<Incoming> {
+        // SAFETY: `ctx` is the live handle owned by `self.mpv`, used from the
+        // `mpv` thread like every other client API call. The returned event,
+        // and what its `data` points to, stay valid until the next
+        // `mpv_wait_event` on this handle; everything is copied out below.
+        let event = unsafe { &*libmpv2_sys::mpv_wait_event(self.mpv.ctx.as_ptr(), 0.0) };
+        if event.event_id == mpv_event_id::None {
+            return None;
+        }
+        if event.error < 0 {
+            return Some(Incoming::Failed(describe(event.error)));
+        }
+        Some(match event.event_id {
+            mpv_event_id::Shutdown => Incoming::Shutdown,
+            mpv_event_id::StartFile => {
+                // SAFETY: `data` of `start-file` is an `mpv_event_start_file`.
+                let start = unsafe { &*(event.data as *const libmpv2_sys::mpv_event_start_file) };
+                Incoming::StartFile(start.playlist_entry_id)
+            }
+            mpv_event_id::FileLoaded => Incoming::FileLoaded,
+            mpv_event_id::EndFile => {
+                // SAFETY: `data` of `end-file` is an `mpv_event_end_file`.
+                let end = unsafe { &*(event.data as *const libmpv2_sys::mpv_event_end_file) };
+                Incoming::EndFile {
+                    entry: end.playlist_entry_id,
+                    reason: end_reason(end.reason),
+                    error: end.error,
+                }
+            }
+            mpv_event_id::PlaybackRestart => Incoming::PlaybackRestart,
+            mpv_event_id::PropertyChange => {
+                // SAFETY: `data` of `property-change` is an `mpv_event_property`
+                // whose `data` holds a value of `format` (none when unavailable).
+                let property = unsafe { &*(event.data as *const libmpv2_sys::mpv_event_property) };
+                match (event.reply_userdata, property.format) {
+                    (OBS_TIME_POS | OBS_DURATION, mpv_format::Double) => {
+                        // SAFETY: `MPV_FORMAT_DOUBLE` data is a `double`.
+                        let value = unsafe { *(property.data as *const f64) };
+                        if event.reply_userdata == OBS_TIME_POS {
+                            Incoming::Position(value)
+                        } else {
+                            Incoming::Duration(value)
+                        }
+                    }
+                    (OBS_PAUSE, mpv_format::Flag) => {
+                        // SAFETY: `MPV_FORMAT_FLAG` data is an `int`.
+                        let value = unsafe { *(property.data as *const libc::c_int) };
+                        Incoming::Paused(value != 0)
+                    }
+                    // `none` while no file is loaded.
+                    _ => Incoming::Ignored,
+                }
+            }
             _ => Incoming::Ignored,
-        },
-        Ok(_) => Incoming::Ignored,
-        Err(e) => Incoming::Failed(describe(&e)),
+        })
     }
 }
 
@@ -511,18 +617,18 @@ fn end_reason(reason: libmpv2::EndFileReason) -> EndReason {
     }
 }
 
-fn describe(error: &libmpv2::Error) -> String {
-    match error {
-        libmpv2::Error::Raw(code) if *code == mpv_error::LoadingFailed => {
-            "fichier illisible".into()
+fn describe(code: libc::c_int) -> String {
+    match code {
+        mpv_error::LoadingFailed => "fichier illisible".into(),
+        mpv_error::UnknownFormat => "format non reconnu".into(),
+        mpv_error::NothingToPlay => "aucune piste lisible".into(),
+        other => {
+            // `libmpv2::Error`'s `Display` is its `Debug` (`Raw(-13)`): mpv's own text instead.
+            // SAFETY: `mpv_error_string` needs no handle and returns a static,
+            // NUL-terminated string for any code ("unknown error" if unknown).
+            let text = unsafe { std::ffi::CStr::from_ptr(libmpv2_sys::mpv_error_string(other)) };
+            format!("erreur mpv : {}", text.to_string_lossy())
         }
-        libmpv2::Error::Raw(code) if *code == mpv_error::UnknownFormat => {
-            "format non reconnu".into()
-        }
-        libmpv2::Error::Raw(code) if *code == mpv_error::NothingToPlay => {
-            "aucune piste lisible".into()
-        }
-        other => format!("erreur mpv : {other}"),
     }
 }
 
