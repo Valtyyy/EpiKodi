@@ -33,6 +33,14 @@ libc = "0.2"
 # HTTP client of the TMDB adapter (ARCHITECTURE §4). Never in `core`. rustls with the
 # system trust store: no OpenSSL link, and corporate CAs keep working.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+# Artwork store (ARCHITECTURE §4): decode, resize and re-encode downloaded images. Never in `core`.
+# Only the formats image CDNs serve; the default features would pull rayon and the rest.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+sha2 = "0.10"
+# Control API (ARCHITECTURE §8). Never in `core`.
+axum = { version = "0.8", default-features = false, features = [] }
+tower = { version = "0.5", default-features = false }
+http-body-util = "0.1"
 # YAML corpus of the recognition tests. Dev-dependency only.
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 

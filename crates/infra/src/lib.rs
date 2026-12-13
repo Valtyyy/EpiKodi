@@ -1,5 +1,6 @@
-//! Port implementations (filesystem, SMB, keyring, TMDB, MusicBrainz, system clock). SQLite lives in `om-repo`.
+//! Port implementations (filesystem, SMB, keyring, TMDB, MusicBrainz, artwork files, system clock). SQLite lives in `om-repo`.
 
+mod artwork;
 mod audio_tags;
 mod clock;
 mod environment;
@@ -10,6 +11,7 @@ mod smb_source;
 mod source_factory;
 mod tmdb;
 
+pub use artwork::{ArtworkInitError, FileArtworkStore};
 pub use audio_tags::LoftyTagReader;
 pub use clock::SystemClock;
 pub use environment::ProcessEnvironment;

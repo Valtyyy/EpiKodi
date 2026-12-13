@@ -4,13 +4,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use infra::{
-    DefaultSourceProviderFactory, KeyringSecretStore, LoftyTagReader, ProcessEnvironment,
-    SystemClock,
+    DefaultSourceProviderFactory, FileArtworkStore, KeyringSecretStore, LoftyTagReader,
+    ProcessEnvironment, SystemClock,
 };
 use om_core::{
-    AppError, Clock, CredentialStore, Environment, EventBus, HealthPolicy, InputService,
-    PingService, PlayerEngine, Repositories, ScanService, SecretStore, SettingWarning,
-    SettingsService, SourceRegistry, SourceService, UiBridge,
+    AppError, ArtworkStore, Clock, CredentialStore, Environment, EventBus, HealthPolicy,
+    InputService, PingService, PlayerEngine, Repositories, ScanService, SecretStore,
+    SettingWarning, SettingsService, SettingsView, SourceRegistry, SourceService, UiBridge,
 };
 use player_mpv::{MpvEngine, MpvOptions, VideoOutput};
 use tauri::Manager;
@@ -18,8 +18,12 @@ use tokio::sync::Semaphore;
 
 use crate::ui_bridge::TauriUiBridge;
 
+/// Sub-directory of the data directory holding the resized images.
+const ARTWORK_DIR: &str = "artwork";
+
 /// Every service of the application. Add new services here.
 pub struct Services {
+    pub artwork: Arc<dyn ArtworkStore>,
     pub events: EventBus,
     pub input: InputService,
     pub ping: PingService,
@@ -89,6 +93,9 @@ pub async fn build(data_dir: &Path, ui: Arc<dyn UiBridge>) -> Result<Services, A
     };
     // One keyring, seen through its two ports (ADR-0010).
     let keyring = Arc::new(KeyringSecretStore::new());
+    // Next to the database, in the data directory and not the XDG cache: the
+    // images must outlive a cache purge so the library stays usable offline.
+    let artwork_root = data_dir.join(ARTWORK_DIR);
     Ok(assemble(
         repos,
         Arc::new(ProcessEnvironment),
@@ -96,6 +103,15 @@ pub async fn build(data_dir: &Path, ui: Arc<dyn UiBridge>) -> Result<Services, A
         keyring,
         ui,
         warnings,
+        // §9: without an HTTP client the app still starts, with the images
+        // already on disk and no new downloads.
+        move |settings| match FileArtworkStore::new(artwork_root.clone(), settings.clone()) {
+            Ok(store) => Arc::new(store),
+            Err(e) => {
+                eprintln!("téléchargement des images indisponible : {e}");
+                Arc::new(FileArtworkStore::offline(artwork_root, settings))
+            }
+        },
     )
     .await)
 }
@@ -108,7 +124,8 @@ async fn open_database(data_dir: &Path, clock: Arc<dyn Clock>) -> Result<Reposit
 
 /// Wires services from already-built ports; tests call it with fakes.
 /// The library repositories are opened here at startup and handed to their
-/// services as those services are added (EPIC 05 onwards).
+/// services as those services are added (EPIC 05 onwards). `artwork` receives
+/// the settings view because the store reads the network timeout from it.
 async fn assemble(
     repos: Repositories,
     env: Arc<dyn Environment>,
@@ -116,6 +133,7 @@ async fn assemble(
     credentials: Arc<dyn CredentialStore>,
     ui: Arc<dyn UiBridge>,
     warnings: Vec<SettingWarning>,
+    artwork: impl FnOnce(SettingsView) -> Arc<dyn ArtworkStore>,
 ) -> Services {
     let events = EventBus::new();
     let settings =
@@ -151,7 +169,9 @@ async fn assemble(
         Arc::new(SystemClock),
         Arc::new(LoftyTagReader::new(walk_permits)),
     );
+    let artwork = artwork(settings.view());
     Services {
+        artwork,
         input: InputService::new(ui),
         ping: PingService::new(Arc::new(SystemClock), events.clone()),
         registry,
@@ -166,6 +186,7 @@ async fn assemble(
 /// a new field in `Services` that is not managed here does not compile.
 pub fn register<R: tauri::Runtime>(app: &impl Manager<R>, services: Services) {
     let Services {
+        artwork,
         events,
         input,
         ping,
@@ -175,6 +196,7 @@ pub fn register<R: tauri::Runtime>(app: &impl Manager<R>, services: Services) {
         sources,
     } = services;
 
+    app.manage(artwork);
     app.manage(events);
     app.manage(input);
     app.manage(ping);
@@ -187,6 +209,7 @@ pub fn register<R: tauri::Runtime>(app: &impl Manager<R>, services: Services) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use om_core::testing::MemoryArtworkStore;
     use om_core::testing::{
         ManualClock, MemoryCredentialStore, MemoryEnvironment, MemoryRepositories,
         MemorySecretStore, RecordingUiBridge,
@@ -203,11 +226,16 @@ mod tests {
             Arc::new(MemoryCredentialStore::default()),
             Arc::new(RecordingUiBridge::default()),
             Vec::new(),
+            |_| Arc::new(MemoryArtworkStore::default()),
         )
         .await;
         register(&app, services);
 
         // Extend this list for every service added to `Services`.
+        assert!(
+            app.try_state::<Arc<dyn ArtworkStore>>().is_some(),
+            "ArtworkStore"
+        );
         assert!(app.try_state::<EventBus>().is_some(), "EventBus");
         assert!(app.try_state::<InputService>().is_some(), "InputService");
         assert!(app.try_state::<PingService>().is_some(), "PingService");
@@ -249,6 +277,7 @@ mod tests {
             Arc::new(MemoryCredentialStore::default()),
             Arc::new(RecordingUiBridge::default()),
             Vec::new(),
+            |_| Arc::new(MemoryArtworkStore::default()),
         )
         .await;
         assert!(services.registry.provider("films").is_some());
@@ -281,5 +310,38 @@ mod fallback_tests {
             w.message
                 .contains("Les modifications ne seront pas conservées")
         );
+    }
+}
+
+#[cfg(test)]
+mod artwork_tests {
+    use super::*;
+    use om_core::ArtworkKind;
+    use om_core::testing::RecordingUiBridge;
+
+    /// A 1x1 red PNG.
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8,
+        0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0xc9, 0xfe, 0x92, 0xef, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    #[tokio::test]
+    async fn real_store_keeps_images_in_the_data_directory() {
+        let dir = std::env::temp_dir().join(format!("om-artwork-{}", std::process::id()));
+        let services = build(&dir, Arc::new(RecordingUiBridge::default()))
+            .await
+            .unwrap();
+        let stored = services
+            .artwork
+            .store_bytes(ArtworkKind::Poster, PNG.to_vec())
+            .await
+            .unwrap();
+        let on_disk = dir.join("artwork").join(format!("{}.jpg", stored.id));
+        let found = on_disk.is_file();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(found, "{}", on_disk.display());
     }
 }
