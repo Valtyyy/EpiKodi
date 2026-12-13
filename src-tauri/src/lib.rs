@@ -12,6 +12,9 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 const MIN_WINDOW_WIDTH: f64 = 960.0;
 const MIN_WINDOW_HEIGHT: f64 = 540.0;
 
+/// Longest the exit waits for the playback position to be stored.
+const SHUTDOWN_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     artwork_scheme::register(tauri::Builder::default())
@@ -111,7 +114,18 @@ pub fn run() {
                     enrichment.shutdown();
                 }
                 if let Some(playback) = app.try_state::<PlaybackService>() {
-                    playback.shutdown();
+                    let playback = playback.inner().clone();
+                    // Closing must not lose the position (§5.1): the exit
+                    // waits for it to be stored, but a stuck database never
+                    // keeps the app from quitting.
+                    tauri::async_runtime::block_on(async move {
+                        if tokio::time::timeout(SHUTDOWN_FLUSH_TIMEOUT, playback.shutdown())
+                            .await
+                            .is_err()
+                        {
+                            eprintln!("playback: position not stored before exit");
+                        }
+                    });
                 }
             }
         });

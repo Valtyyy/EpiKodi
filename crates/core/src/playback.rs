@@ -2,24 +2,27 @@
 //! playback state, shared by every client through a `watch` channel. A slow
 //! client only ever sees the latest value, never a backlog.
 //!
-//! The state is driven by the engine's events, in `run`. Resume points and
-//! the watched flag (#60), the next episode (#61) and the music queue (#62)
-//! hook into that same event loop.
+//! The state is driven by the engine's events, in `run`. Every change of the
+//! state goes through `update`, which also decides when to store the resume
+//! position and the watched flag (§5.1, #60). The next episode (#61) and the
+//! music queue (#62) hook into that same event loop.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::Instant;
 
 use crate::repository::not_found;
 use crate::{
-    AppError, EndReason, EntryRef, LoadId, MediaFile, MediaKind, MediaRepository, PlayTarget,
-    PlaybackLocator, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent, SourceError,
-    SourceHealth, SourceKind, SourceProvider, SourceRegistry, SourceRepository, UiBridge, UiEvent,
+    AppError, Clock, EndReason, EntryRef, LoadId, MediaFile, MediaItem, MediaKind, MediaRepository,
+    PlayTarget, PlaybackLocator, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent,
+    ProgressRepository, SettingsView, SourceError, SourceHealth, SourceKind, SourceProvider,
+    SourceRegistry, SourceRepository, UiBridge, UiEvent,
 };
 
 /// The source is `Unreachable` (or not loaded): refused at once, without
@@ -43,6 +46,20 @@ pub const PLAYBACK_CANCELLED: &str = "playback_cancelled";
 /// Progress alone reaches the interface at most this often; any other change
 /// is sent at once. The engine already limits positions to 4 per second.
 pub const UI_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+
+/// While playing, the resume position is stored at most this often, by the
+/// injected clock (§5.1). Pause, stop, another `play`, the end of the file
+/// and `shutdown` store it at once.
+pub const PROGRESS_SAVE_INTERVAL_MS: u64 = 10_000;
+
+/// Past this share of its duration, a work is watched (§5.1) and keeps no
+/// resume position: its next play starts over.
+pub const WATCHED_PERCENT: u64 = 90;
+
+/// A position below this is not worth resuming: the work starts over, and
+/// the position already stored, if any, is kept. A glance at the first
+/// seconds then never erases where the user left off.
+pub const MIN_RESUME_MS: u64 = 10_000;
 
 /// mpv's own default.
 const DEFAULT_VOLUME: u8 = 100;
@@ -110,6 +127,10 @@ pub struct PlaybackState {
     pub video_active: bool,
     /// Why playback stopped, while `status` is `Error`.
     pub error: Option<AppError>,
+    /// The stored position this playback started from (« Reprise à … »);
+    /// empty when it started at the beginning.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub resume_from_ms: Option<u64>,
 }
 
 impl Default for PlaybackState {
@@ -124,6 +145,7 @@ impl Default for PlaybackState {
             volume: DEFAULT_VOLUME,
             video_active: false,
             error: None,
+            resume_from_ms: None,
         }
     }
 }
@@ -170,10 +192,74 @@ pub enum SeekTo {
     },
 }
 
+/// A write to storage decided by `track`, done later by `flush`: the state
+/// never waits for the database.
+#[derive(Debug, Clone, PartialEq)]
+enum ProgressWrite {
+    /// Where the user is in a work. Stored, cleared past `WATCHED_PERCENT`,
+    /// or ignored below `MIN_RESUME_MS` (`resume_point`).
+    Position {
+        media_item_id: String,
+        position_ms: u64,
+        duration_ms: Option<u64>,
+    },
+    /// The work is watched, and its next play starts over.
+    Watched { media_item_id: String },
+}
+
+impl ProgressWrite {
+    fn position(media_item_id: &str, state: &PlaybackState) -> Self {
+        Self::Position {
+            media_item_id: media_item_id.to_owned(),
+            position_ms: state.position_ms,
+            duration_ms: state.duration_ms,
+        }
+    }
+
+    /// Only the latest position of a work is worth writing. A position below
+    /// `MIN_RESUME_MS` stores nothing: it must not replace an older one that
+    /// does (a stop at 50 %, then a new playback paused at 5 s).
+    fn supersedes(&self, older: &Self) -> bool {
+        match (self, older) {
+            (
+                Self::Position {
+                    media_item_id: a,
+                    position_ms,
+                    duration_ms,
+                },
+                Self::Position {
+                    media_item_id: b, ..
+                },
+            ) => {
+                a == b
+                    && (past_watched(*position_ms, *duration_ms)
+                        || resume_point(*position_ms, *duration_ms).is_some())
+            }
+            _ => false,
+        }
+    }
+}
+
+/// What `track` remembers of the work playing, between two states.
+#[derive(Debug, Default)]
+struct Tracker {
+    /// The work open in the engine; `None` when no work is open.
+    media_item_id: Option<String>,
+    /// Clock time of its last stored position, or of its opening.
+    saved_at_ms: u64,
+    /// Marked watched during this playback: marked once only.
+    watched: bool,
+}
+
 struct Inner {
     /// `None` when libmpv could not start: the app runs without playback (§9).
     engine: Option<Arc<dyn PlayerEngine>>,
     media: Arc<dyn MediaRepository>,
+    progress: Arc<dyn ProgressRepository>,
+    /// `playback.auto_resume`, read at each `play`.
+    settings: SettingsView,
+    /// Paces the periodic save (`PROGRESS_SAVE_INTERVAL_MS`).
+    clock: Arc<dyn Clock>,
     /// The kind of a source, from the database: whether a file needs the
     /// gateway is known before any provider call (C6).
     sources: Arc<dyn SourceRepository>,
@@ -201,6 +287,14 @@ struct Inner {
     /// `toggle_pause` during `Loading` needs it.
     engine_paused: AtomicBool,
     stop: watch::Sender<bool>,
+    tracker: Mutex<Tracker>,
+    /// Writes in the order `track` decided them. One stays at the front
+    /// until stored, so a write cut short (a dropped `flush`) is done again.
+    writes: Mutex<VecDeque<ProgressWrite>>,
+    /// Held by the one `flush` draining `writes`: they reach storage in order.
+    writing: tokio::sync::Mutex<()>,
+    /// Wakes the writer of `run` when `writes` gets a new entry.
+    written: Notify,
 }
 
 #[derive(Clone)]
@@ -223,6 +317,29 @@ fn to_ms(seconds: f64) -> u64 {
         (seconds * 1000.0).round() as u64
     } else {
         0
+    }
+}
+
+/// At or past `WATCHED_PERCENT` of a known duration.
+fn past_watched(position_ms: u64, duration_ms: Option<u64>) -> bool {
+    duration_ms.is_some_and(|duration| {
+        duration > 0
+            && u128::from(position_ms) * 100 >= u128::from(duration) * u128::from(WATCHED_PERCENT)
+    })
+}
+
+/// `position_ms` as a resume point: `None` when too close to the start to
+/// matter, or so close to the end that the work is finished.
+fn resume_point(position_ms: u64, duration_ms: Option<u64>) -> Option<u64> {
+    (position_ms >= MIN_RESUME_MS && !past_watched(position_ms, duration_ms)).then_some(position_ms)
+}
+
+/// The work open in the engine, if the state is about one.
+fn tracked(state: &PlaybackState) -> Option<&str> {
+    if state.is_open() {
+        state.media_item_id.as_deref()
+    } else {
+        None
     }
 }
 
@@ -305,7 +422,9 @@ fn apply_event(
     match event {
         PlayerEvent::FileLoaded(load) if ours(load) => {
             state.status = if engine.paused { Paused } else { Playing };
-            state.position_ms = 0;
+            // Not 0 when resuming: a stop before the engine's first position
+            // must store the resume point again, not the start.
+            state.position_ms = state.resume_from_ms.unwrap_or(0);
         }
         PlayerEvent::Position(seconds) if open => state.position_ms = to_ms(seconds),
         PlayerEvent::Duration(seconds) if open || state.status == Loading => {
@@ -403,13 +522,17 @@ async fn relay(mut states: watch::Receiver<PlaybackState>, ui: Arc<dyn UiBridge>
 impl PlaybackService {
     /// `video_drawn` is the video surface's renderer state (`true` while the
     /// video is drawn); a closed channel holding `false` when there is none.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         engine: Option<Arc<dyn PlayerEngine>>,
         video_drawn: watch::Receiver<bool>,
         media: Arc<dyn MediaRepository>,
+        progress: Arc<dyn ProgressRepository>,
         sources: Arc<dyn SourceRepository>,
         registry: SourceRegistry,
         gateway: Option<Arc<dyn StreamGateway>>,
+        settings: SettingsView,
+        clock: Arc<dyn Clock>,
         ui: Arc<dyn UiBridge>,
     ) -> Self {
         let events = engine.as_ref().map(|engine| engine.subscribe());
@@ -417,6 +540,9 @@ impl PlaybackService {
             inner: Arc::new(Inner {
                 engine,
                 media,
+                progress,
+                settings,
+                clock,
                 sources,
                 registry,
                 gateway,
@@ -431,12 +557,17 @@ impl PlaybackService {
                 commands: tokio::sync::Mutex::new(()),
                 engine_paused: AtomicBool::new(false),
                 stop: watch::channel(false).0,
+                tracker: Mutex::new(Tracker::default()),
+                writes: Mutex::new(VecDeque::new()),
+                writing: tokio::sync::Mutex::new(()),
+                written: Notify::new(),
             }),
         }
     }
 
-    /// Follows the engine and feeds the interface until `shutdown`. The
-    /// composition root spawns it once; a second call returns at once.
+    /// Follows the engine, feeds the interface and stores the progress until
+    /// `shutdown`. The composition root spawns it once; a second call
+    /// returns at once.
     pub async fn run(self) {
         if self.inner.started.swap(true, Ordering::SeqCst) {
             return;
@@ -444,15 +575,26 @@ impl PlaybackService {
         let events = lock(&self.inner.events).take();
         let mut stop = self.inner.stop.subscribe();
         let relay = relay(self.inner.state.subscribe(), Arc::clone(&self.inner.ui));
-        tokio::select! {
-            ((), ()) = async { tokio::join!(self.follow(events), relay) } => {}
-            _ = stop.wait_for(|stopping| *stopping) => {}
-        }
+        let follow = async {
+            tokio::select! {
+                ((), ()) = async { tokio::join!(self.follow(events), relay) } => {}
+                _ = stop.wait_for(|stopping| *stopping) => {}
+            }
+        };
+        tokio::join!(follow, self.write_progress());
     }
 
-    /// Ends `run`. Commands keep working, the state no longer follows the engine.
-    pub fn shutdown(&self) {
+    /// Ends `run`, then stores the position of the work playing and every
+    /// write still pending. The app awaits it on close (§5.1); a process
+    /// killed outright loses at most the last `PROGRESS_SAVE_INTERVAL_MS`.
+    /// Commands keep working, the state no longer follows the engine.
+    pub async fn shutdown(&self) {
         self.inner.stop.send_replace(true);
+        let state = self.state();
+        if let Some(media_item_id) = tracked(&state) {
+            self.queue(vec![ProgressWrite::position(media_item_id, &state)]);
+        }
+        self.flush().await;
     }
 
     /// The current state: what a client shows when it (re)subscribes.
@@ -466,9 +608,10 @@ impl PlaybackService {
         self.inner.state.subscribe()
     }
 
-    /// Plays a work of the library from the start. Fails at once with
-    /// `source_unreachable` when the registry already knows its source is
-    /// down: no network call, no wait for a deadline (C6).
+    /// Plays a work of the library, from its stored position when
+    /// `playback.auto_resume` is on, from the start otherwise. Fails at once
+    /// with `source_unreachable` when the registry already knows its source
+    /// is down: no network call, no wait for a deadline (C6).
     pub async fn play(&self, media_item_id: &str) -> Result<(), AppError> {
         let request = self.inner.request.fetch_add(1, Ordering::SeqCst) + 1;
         let engine = self.engine()?;
@@ -480,12 +623,14 @@ impl PlaybackService {
             .ok_or_else(|| not_found("Média", media_item_id))?;
         let files = self.inner.media.list_item_files(media_item_id).await?;
         let file = self.pick(files)?;
+        let resume_from_ms = self.resume_from(&item).await;
         let target = self.locate(&file).await?;
         let loading = PlaybackState {
             media_item_id: Some(item.id),
             title: Some(item.title),
             kind: Some(item.kind),
             duration_ms: item.duration_ms,
+            resume_from_ms,
             ..PlaybackState::default()
         };
         self.load(engine, request, target, loading).await
@@ -500,8 +645,37 @@ impl PlaybackService {
             .await
     }
 
+    /// Where `play` starts `item`: its stored position, if worth resuming.
+    async fn resume_from(&self, item: &MediaItem) -> Option<u64> {
+        // A music track always starts over: the setting is about films and
+        // episodes.
+        if item.kind == MediaKind::Track || !self.inner.settings.current().auto_resume {
+            return None;
+        }
+        // The work already playing resumes where it is now, not at its last
+        // periodic save: that position is only queued once the load replaces it.
+        let state = self.state();
+        if tracked(&state) == Some(item.id.as_str()) {
+            self.queue(vec![ProgressWrite::position(&item.id, &state)]);
+        }
+        // A position still queued (a `stop` just before) must count.
+        self.flush().await;
+        match self.inner.progress.get(&item.id).await {
+            Ok(saved) => saved.and_then(|p| resume_point(p.position_ms, item.duration_ms)),
+            // Starting over beats refusing to play.
+            Err(e) => {
+                eprintln!(
+                    "playback: cannot read the position of {}: {}",
+                    item.id, e.message
+                );
+                None
+            }
+        }
+    }
+
     /// Sends `target` to the engine as a new load, unless a newer `play` or
-    /// a `stop` came after `request`. `loading` describes the work.
+    /// a `stop` came after `request`. `loading` describes the work, and
+    /// where it starts (`resume_from_ms`).
     async fn load(
         &self,
         engine: &Arc<dyn PlayerEngine>,
@@ -519,6 +693,9 @@ impl PlaybackService {
             return Err(AppError::new(PLAYBACK_CANCELLED, "Lecture annulée."));
         }
         let load = LoadId(self.inner.next_load.fetch_add(1, Ordering::SeqCst) + 1);
+        let start_s = loading
+            .resume_from_ms
+            .map(|ms| Duration::from_millis(ms).as_secs_f64());
         // Before the command: from now on, only this load's events count.
         self.update_load(|current, state| {
             *current = Some(load);
@@ -536,7 +713,7 @@ impl PlaybackService {
                     .send(PlayerCommand::Load {
                         load,
                         target,
-                        start_s: None,
+                        start_s,
                     })
                     .await
             }
@@ -723,8 +900,150 @@ impl PlaybackService {
             change(state);
             // A track has no video to show: the interface stays on screen.
             state.video_active = drawn && state.is_open() && state.kind != Some(MediaKind::Track);
-            *state != before
+            let changed = *state != before;
+            if changed {
+                // Under the state's lock: two concurrent updates are tracked
+                // in the order they were published.
+                self.track(&before, state);
+            }
+            changed
         });
+    }
+
+    /// Decides what a change of state stores: the position of the work left
+    /// (stop, another `play`, an error), of the work paused or every
+    /// `PROGRESS_SAVE_INTERVAL_MS` of playing, and the watched flag past
+    /// `WATCHED_PERCENT`, or at the end of a file whose duration is unknown.
+    /// A file outside the
+    /// library has no work and stores nothing.
+    fn track(&self, before: &PlaybackState, after: &PlaybackState) {
+        use PlaybackStatus::{Ended, Paused, Playing};
+        let now = self.inner.clock.now_ms();
+        let mut tracker = lock(&self.inner.tracker);
+        let mut writes = Vec::new();
+        if let Some(left) = tracked(before)
+            && tracked(after) != Some(left)
+        {
+            // mpv reports a cut stream or an unplugged disk as `eof` too: an
+            // end well before 90 % of a known duration keeps the resume point
+            // instead of marking the work watched (C6).
+            let finished = before.duration_ms.is_none()
+                || past_watched(before.position_ms, before.duration_ms);
+            if after.status == Ended && after.media_item_id.as_deref() == Some(left) && finished {
+                if !tracker.watched {
+                    writes.push(ProgressWrite::Watched {
+                        media_item_id: left.to_owned(),
+                    });
+                }
+            } else {
+                writes.push(ProgressWrite::position(left, before));
+            }
+        }
+        match tracked(after) {
+            None => *tracker = Tracker::default(),
+            Some(playing) => {
+                if tracker.media_item_id.as_deref() != Some(playing) {
+                    *tracker = Tracker {
+                        media_item_id: Some(playing.to_owned()),
+                        saved_at_ms: now,
+                        watched: false,
+                    };
+                }
+                if !tracker.watched && past_watched(after.position_ms, after.duration_ms) {
+                    tracker.watched = true;
+                    writes.push(ProgressWrite::Watched {
+                        media_item_id: playing.to_owned(),
+                    });
+                }
+                let same = tracked(before) == Some(playing);
+                let paused = same && before.status == Playing && after.status == Paused;
+                // The pause stored the position: the interval counts playing
+                // time again from here, not the time spent paused.
+                if same && before.status == Paused && after.status == Playing {
+                    tracker.saved_at_ms = now;
+                }
+                let due = after.status == Playing
+                    && now.saturating_sub(tracker.saved_at_ms) >= PROGRESS_SAVE_INTERVAL_MS;
+                if paused || due {
+                    tracker.saved_at_ms = now;
+                    writes.push(ProgressWrite::position(playing, after));
+                }
+            }
+        }
+        drop(tracker);
+        if !writes.is_empty() {
+            self.queue(writes);
+        }
+    }
+
+    /// Queues writes for `flush`, without waiting for storage.
+    fn queue(&self, writes: Vec<ProgressWrite>) {
+        let mut queue = lock(&self.inner.writes);
+        for write in writes {
+            // Never the front: a `flush` may be writing it.
+            if queue.len() > 1
+                && let Some(last) = queue.back_mut()
+                && write.supersedes(last)
+            {
+                *last = write;
+            } else {
+                queue.push_back(write);
+            }
+        }
+        drop(queue);
+        self.inner.written.notify_one();
+    }
+
+    /// Stores every queued write, in order. A failed write is reported and
+    /// dropped: retrying a work deleted meanwhile would block the others.
+    async fn flush(&self) {
+        let _writing = self.inner.writing.lock().await;
+        loop {
+            let Some(write) = lock(&self.inner.writes).front().cloned() else {
+                return;
+            };
+            if let Err(e) = self.store(&write).await {
+                eprintln!("playback: cannot store progress ({write:?}): {}", e.message);
+            }
+            lock(&self.inner.writes).pop_front();
+        }
+    }
+
+    async fn store(&self, write: &ProgressWrite) -> Result<(), AppError> {
+        let progress = &self.inner.progress;
+        match write {
+            ProgressWrite::Position {
+                media_item_id,
+                position_ms,
+                duration_ms,
+            } => {
+                if past_watched(*position_ms, *duration_ms) {
+                    progress.clear(media_item_id).await
+                } else if let Some(position_ms) = resume_point(*position_ms, *duration_ms) {
+                    progress.save(media_item_id, position_ms).await.map(drop)
+                } else {
+                    Ok(())
+                }
+            }
+            ProgressWrite::Watched { media_item_id } => {
+                self.inner.media.set_watched(media_item_id, true).await?;
+                progress.clear(media_item_id).await
+            }
+        }
+    }
+
+    /// The writer of `run`: stores what `track` queues, until `shutdown`,
+    /// which stores the rest itself.
+    async fn write_progress(&self) {
+        let mut stop = self.inner.stop.subscribe();
+        loop {
+            tokio::select! {
+                () = self.inner.written.notified() => {}
+                _ = stop.wait_for(|stopping| *stopping) => return,
+            }
+            // Outside the `select!`: a stop never cuts a write short.
+            self.flush().await;
+        }
     }
 
     async fn follow(&self, mut events: Option<broadcast::Receiver<PlayerEvent>>) {

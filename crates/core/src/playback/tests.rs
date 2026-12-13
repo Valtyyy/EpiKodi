@@ -162,6 +162,9 @@ async fn stopping_while_loading_ignores_the_file_the_engine_still_opens() {
 #[tokio::test]
 async fn the_end_of_the_previous_file_does_not_end_the_next_one() {
     let f = PlaybackFixture::new().await;
+    // Otherwise the second play resumes at 50 s, and a position kept from
+    // the first file would look the same.
+    f.set_auto_resume(false).await;
     f.start();
     f.service.play("m1").await.unwrap();
     let first = f.engine.last_load();
@@ -465,9 +468,12 @@ async fn without_an_engine_playback_is_unavailable() {
         None,
         watch::channel(false).1,
         f.repos.media.clone(),
+        f.repos.progress.clone(),
         f.repos.sources.clone(),
         f.registry.clone(),
         None,
+        f.settings.view(),
+        f.clock.clone(),
         f.ui.clone(),
     );
     assert_eq!(
@@ -698,7 +704,7 @@ async fn a_file_the_service_did_not_load_changes_nothing() {
 async fn shutdown_ends_run() {
     let f = PlaybackFixture::new().await;
     let run = tokio::spawn(f.service.clone().run());
-    f.service.shutdown();
+    f.service.shutdown().await;
     tokio::time::timeout(Duration::from_secs(5), run)
         .await
         .expect("run ended")

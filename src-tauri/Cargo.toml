@@ -26,7 +26,7 @@ infra = { path = "../crates/infra" }
 om-repo = { path = "../crates/repo" }
 player-mpv = { path = "../crates/player-mpv" }
 remote-api = { path = "../crates/remote-api" }
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Already pulled in by Tauri 2 / wry: same versions as Cargo.lock. Used by

@@ -58,7 +58,8 @@ pub use music_metadata::{
 };
 pub use ping::{PingReply, PingService};
 pub use playback::{
-    PlaybackService, PlaybackState, PlaybackStatus, SeekTo, StreamGateway, UI_PROGRESS_INTERVAL,
+    MIN_RESUME_MS, PROGRESS_SAVE_INTERVAL_MS, PlaybackService, PlaybackState, PlaybackStatus,
+    SeekTo, StreamGateway, UI_PROGRESS_INTERVAL, WATCHED_PERCENT,
 };
 pub use player::{
     EndReason, LoadId, PlayTarget, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent,

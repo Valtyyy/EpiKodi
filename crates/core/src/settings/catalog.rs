@@ -233,6 +233,16 @@ settings_catalog! {
         apply: NextPlayback,
         visible: true,
     };
+    auto_resume: bool = true => {
+        key: "playback.auto_resume",
+        section: "Lecture",
+        label: "Reprise automatique",
+        description: Some("Reprend un film ou un épisode là où sa lecture s'était arrêtée."),
+        kind: SettingKind::Bool,
+        unit: None::<&str>,
+        apply: NextPlayback,
+        visible: true,
+    };
     first_run_completed: bool = false => {
         key: "setup.first_run_completed",
         section: "Configuration",

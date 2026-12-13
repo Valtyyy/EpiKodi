@@ -13,13 +13,15 @@ use futures_util::stream::{self, BoxStream};
 use tokio::sync::watch;
 
 use super::{
-    DEFAULT_DURATION_S, ManualClock, MemoryRepositories, RecordingUiBridge, ScriptedPlayerEngine,
+    DEFAULT_DURATION_S, ManualClock, MemoryEnvironment, MemoryRepositories, MemorySecretStore,
+    RecordingUiBridge, ScriptedPlayerEngine,
 };
 use crate::{
     AppError, EntryRef, EventBus, HealthPolicy, MediaKind, NewMediaFile, NewMediaItem, NewParent,
     NewSource, NewWork, NewWorkKind, PlaybackLocator, PlaybackService, PlaybackState,
-    PlaybackStatus, Repositories, Settings, SettingsView, SourceEntry, SourceError, SourceHealth,
-    SourceKind, SourceProvider, SourceRegistry, StreamGateway, UiEvent,
+    PlaybackStatus, Repositories, SettingValue, Settings, SettingsService, SettingsView,
+    SourceEntry, SourceError, SourceHealth, SourceKind, SourceProvider, SourceRegistry,
+    StreamGateway, UiEvent,
 };
 
 /// Folder the default source stands for: where `LocalPath`s point.
@@ -133,6 +135,9 @@ pub struct PlaybackFixture {
     pub disk: Arc<CountingSource>,
     /// Whether the video surface is drawn: flip it to move `video_active`.
     pub drawn: watch::Sender<bool>,
+    /// The service reads `playback.auto_resume` from it, hot.
+    pub settings: SettingsService,
+    gateway: Option<Arc<dyn StreamGateway>>,
 }
 
 impl PlaybackFixture {
@@ -168,18 +173,26 @@ impl PlaybackFixture {
             },
         );
         let ui = Arc::new(RecordingUiBridge::default());
-        let (drawn, video_drawn) = watch::channel(true);
-        let service = PlaybackService::new(
-            Some(engine.clone()),
-            video_drawn,
-            repos.media.clone(),
-            repos.sources.clone(),
-            registry.clone(),
-            gateway,
-            ui.clone(),
-        );
+        let drawn = watch::Sender::new(true);
+        let settings = SettingsService::load(
+            repos.settings.clone(),
+            Arc::new(MemoryEnvironment::default()),
+            Arc::new(MemorySecretStore::default()),
+        )
+        .await;
         Self {
-            service,
+            service: PlaybackService::new(
+                Some(engine.clone()),
+                drawn.subscribe(),
+                repos.media.clone(),
+                repos.progress.clone(),
+                repos.sources.clone(),
+                registry.clone(),
+                gateway.clone(),
+                settings.view(),
+                clock.clone(),
+                ui.clone(),
+            ),
             engine,
             clock,
             repos,
@@ -187,7 +200,37 @@ impl PlaybackFixture {
             ui,
             disk: Arc::new(CountingSource::local()),
             drawn,
+            settings,
+            gateway,
         }
+    }
+
+    /// Another service over the same engine, repositories, clock, settings
+    /// and interface: the app started again. Only one of them should `run`.
+    pub fn restart(&self) -> PlaybackService {
+        PlaybackService::new(
+            Some(self.engine.clone()),
+            self.drawn.subscribe(),
+            self.repos.media.clone(),
+            self.repos.progress.clone(),
+            self.repos.sources.clone(),
+            self.registry.clone(),
+            self.gateway.clone(),
+            self.settings.view(),
+            self.clock.clone(),
+            self.ui.clone(),
+        )
+    }
+
+    /// Turns `playback.auto_resume` on or off, as the settings screen would.
+    pub async fn set_auto_resume(&self, on: bool) {
+        self.settings
+            .update(vec![(
+                "playback.auto_resume".to_owned(),
+                SettingValue::Bool(on),
+            )])
+            .await
+            .unwrap();
     }
 
     async fn seed_library(&self) {
