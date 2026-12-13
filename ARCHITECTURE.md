@@ -359,6 +359,31 @@ Fonctions pures dans `core::recognition`, sans I/O, testées sur un corpus de ca
 4. Musique : tags via `lofty` en priorité, puis arborescence `Artiste/Album/`.
 5. Résultat : champs extraits et **score de confiance**. Sous le seuil, le média passe à « à vérifier ».
 
+`om_core::recognize(entry, tags, current_year)` (`crates/core/src/recognition/`) aiguille par extension : audio vers une piste, vidéo vers un épisode si un motif est trouvé, sinon vers un film. Les autres fichiers (`.nfo`, `.srt`, images) donnent `None`. Le résultat est un `Recognition` : un `Guess` (film, épisode ou piste) et une confiance entre 0 et 1.
+
+- **Normalisation.** `.`, `_`, les espaces et les parenthèses séparent les mots. Les blocs `[...]` et `{...}` sont retirés. Le titre s'arrête au premier marqueur technique (résolution, codec, source, audio, langue, édition), groupe de diffusion compris. Les sigles (`S.W.A.T.`), les traits d'union (`Spider-Man`), la casse et les accents sont conservés. `web`, `limited` et `internal` ne sont jamais des marqueurs. `french`, `multi`, `proper`, `extended`, `unrated`, `remastered`, `imax`, `dvd` et `dv` sont aussi des mots de titre (`The French Dispatch`) : ils ne coupent qu'après une année ou un numéro d'épisode, ou juste avant un autre marqueur.
+- **Épisodes.** `S01E02`, `S2016E05` (saison numérotée par année), `S01E02E03` (épisode double, si le second numéro suit le premier), `S01 E02`, `1x02`. `1x02` exige un nom de série avant lui ou un dossier de saison : `10x10.2018` est un film, `1920x1080` n'est jamais un épisode. Sans motif, un dossier parent `Saison 1`, `Season 03` ou `S01` (suivi au plus d'une année, de parenthèses ou de marqueurs : `Season 1 (2005)`) et un nom `Episode 2`, `E02` ou `02 - Titre` suffisent. La série vient des mots avant le motif, sinon du premier dossier qui n'est ni une saison ni un dossier de médiathèque (`Séries`, `Films`, `TV Shows`, `Musique`…). Une année en fin de nom de série est rangée à part (`Doctor.Who.2005`).
+- **Films.** L'année retenue est la dernière écrite après le titre, entre parenthèses d'abord : `2001.A.Space.Odyssey.1968` donne 1968, `Blade Runner 2049 (2017)` donne 2017. Une année seule est un titre (`1917`), comme une année postérieure à l'an prochain : `Blade.Runner.2049.1080p` n'a pas d'année et passe « à vérifier ». L'année courante vient du `Clock` (`year_from_unix_ms`). Sans année dans le nom, un dossier parent `Titre (Année)` nomme le film si le fichier porte le même titre ou un nom générique (`movie.mkv`). Un dossier sans année (`Films/`) ou une collection ne renomme jamais un fichier.
+- **Pistes.** Les tags sont complétés par l'arborescence (`AudioTags::or`). Un dossier de médiathèque (`Musique/`) n'est jamais un artiste : `Musique/Discovery/01.mp3` ne donne ni artiste ni album par son chemin.
+
+Score par règle, fixe, sans valeur de probabilité :
+
+| Cas | Score |
+|---|---|
+| Épisode `S01E02` | 0,95 |
+| Épisode `1x02` | 0,85 |
+| Épisode par dossier de saison | 0,75 |
+| Série prise dans un dossier | −0,10 |
+| Film, année entre parenthèses | 0,90 |
+| Film, année seule ou prise dans le dossier | 0,80 |
+| Film sans année | 0,50 |
+| Piste : tags titre, artiste et album | 0,95 |
+| Piste : complétée par l'arborescence | 0,70 |
+| Piste : titre seul | 0,40 |
+| Titre vide ou d'un seul caractère | 0,20 au plus |
+
+Le seuil « à vérifier » par défaut est `DEFAULT_REVIEW_THRESHOLD` (0,6). `Recognition::needs_review` le reçoit en paramètre : le réglage du seuil (§9, Métadonnées) le remplacera. Le corpus est dans `crates/core/src/recognition/fixtures/` (`normalize`, `movies`, `episodes`, `music`, `other`). Il est embarqué à la compilation (`include_str!`) et lu par `serde-saphyr`, une dépendance de test uniquement. Un échec liste tous les cas en erreur.
+
 ### Enrichissement et cache
 
 - File persistante en base : elle survit à un redémarrage et se relance au retour du réseau.

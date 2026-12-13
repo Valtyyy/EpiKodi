@@ -395,3 +395,26 @@ async fn fixed_view_returns_given_settings() {
     });
     assert_eq!(view.current().scan_parallelism, 7);
 }
+
+#[tokio::test]
+async fn metadata_language_and_region_are_choices_applied_hot() {
+    let (svc, _fx) = service().await;
+    let mut view = svc.view();
+    assert_eq!(svc.current().metadata_language, "fr-FR");
+    assert_eq!(svc.current().metadata_region, "FR");
+
+    svc.update(change(
+        "metadata.language",
+        SettingValue::Choice("en-US".into()),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(view.changed().await.metadata_language, "en-US");
+
+    let unknown = svc
+        .update(change("metadata.region", SettingValue::Choice("ZZ".into())))
+        .await
+        .unwrap_err();
+    assert_eq!(unknown.field.as_deref(), Some("metadata.region"));
+    assert_eq!(svc.current().metadata_region, "FR");
+}

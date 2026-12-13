@@ -47,6 +47,12 @@ impl FieldType for String {
     }
 }
 
+fn choices(options: &[&str]) -> SettingKind {
+    SettingKind::Choice {
+        options: options.iter().map(|o| (*o).to_owned()).collect(),
+    }
+}
+
 macro_rules! settings_catalog {
     ($(
         $field:ident : $ty:ty = $default:expr => {
@@ -82,7 +88,10 @@ macro_rules! settings_catalog {
                     label: $label.into(),
                     description: $desc.map(Into::into),
                     kind: $kind,
-                    default: FieldType::to_value(&defaults.$field),
+                    default: {
+                        let kind: SettingKind = $kind;
+                        kind.to_wire(FieldType::to_value(&defaults.$field))
+                    },
                     unit: $unit.map(Into::into),
                     apply: ApplyMoment::$apply,
                     visible: $visible,
@@ -92,7 +101,10 @@ macro_rules! settings_catalog {
             /// Current value of `key` as a wire value, `None` for an unknown key.
             pub fn get(&self, key: &str) -> Option<SettingValue> {
                 match key {
-                    $($key => Some(FieldType::to_value(&self.$field)),)+
+                    $($key => {
+                        let kind: SettingKind = $kind;
+                        Some(kind.to_wire(FieldType::to_value(&self.$field)))
+                    })+
                     _ => None,
                 }
             }
@@ -133,6 +145,26 @@ settings_catalog! {
         description: Some("Durée maximale d'attente d'une réponse réseau."),
         kind: SettingKind::Int { min: 1_000, max: 60_000, step: 500 },
         unit: Some("ms"),
+        apply: NextOperation,
+        visible: true,
+    };
+    metadata_language: String = "fr-FR".to_owned() => {
+        key: "metadata.language",
+        section: "Métadonnées",
+        label: "Langue des métadonnées",
+        description: Some("Langue des titres, résumés et affiches demandés à TMDB."),
+        kind: choices(&["fr-FR", "en-US", "en-GB", "es-ES", "de-DE", "it-IT", "pt-PT"]),
+        unit: None::<&str>,
+        apply: NextOperation,
+        visible: true,
+    };
+    metadata_region: String = "FR".to_owned() => {
+        key: "metadata.region",
+        section: "Métadonnées",
+        label: "Région des métadonnées",
+        description: Some("Pays utilisé pour les dates de sortie et les titres locaux."),
+        kind: choices(&["FR", "BE", "CH", "CA", "US", "GB", "DE", "ES", "IT", "PT"]),
+        unit: None::<&str>,
         apply: NextOperation,
         visible: true,
     };
