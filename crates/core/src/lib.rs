@@ -6,6 +6,7 @@ pub mod credentials;
 pub mod error;
 pub mod events;
 pub mod input;
+pub mod metadata;
 pub mod ping;
 pub mod player;
 pub mod recognition;
@@ -29,6 +30,10 @@ pub use credentials::{CredentialRef, CredentialStore, InvalidCredentialRef};
 pub use error::AppError;
 pub use events::{AppEvent, EventBus};
 pub use input::{InputAction, InputService};
+pub use metadata::{
+    CastMember, EpisodeDetails, Genre, MetadataError, MetadataProvider, MovieDetails, MovieSummary,
+    ProviderId, SeasonDetails, SeasonSummary, SeriesDetails, SeriesSummary,
+};
 pub use ping::{PingReply, PingService};
 pub use player::{
     EndReason, PlayTarget, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent,

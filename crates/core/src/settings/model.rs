@@ -140,6 +140,14 @@ pub struct SettingWarning {
 }
 
 impl SettingKind {
+    /// `String` fields convert to `Text`; a `Choice` setting travels as `Choice`.
+    pub(crate) fn to_wire(&self, value: SettingValue) -> SettingValue {
+        match (self, value) {
+            (Self::Choice { .. }, SettingValue::Text(s)) => SettingValue::Choice(s),
+            (_, value) => value,
+        }
+    }
+
     /// Parses an environment string (not JSON). The result still needs `validate`.
     pub fn parse_plain(&self, raw: &str) -> Option<SettingValue> {
         let raw = raw.trim();

@@ -1,0 +1,51 @@
+{
+  "adult": false,
+  "backdrop_path": "/8ZTVqvKDQ8emSGUEMjsS4yHAwrp.jpg",
+  "genres": [
+    { "id": 28, "name": "Action" },
+    { "id": 878, "name": "Science-Fiction" },
+    { "id": 12, "name": "Aventure" }
+  ],
+  "id": 27205,
+  "imdb_id": "tt1375666",
+  "original_language": "en",
+  "original_title": "Inception",
+  "overview": "Cobb, un voleur expérimenté dans l'art périlleux de l'extraction, est recruté pour une dernière mission.",
+  "popularity": 83.405,
+  "poster_path": "/xlaY2zyzMfkhk0HSC5VUwzoZPU1.jpg",
+  "release_date": "2010-07-15",
+  "runtime": 148,
+  "status": "Released",
+  "title": "Inception",
+  "vote_average": 8.369,
+  "vote_count": 36000,
+  "credits": {
+    "id": 27205,
+    "cast": [
+      {
+        "id": 6193,
+        "name": "Leonardo DiCaprio",
+        "character": "Cobb",
+        "order": 0,
+        "profile_path": "/wo2hJpn04vbtmh0B9utCFdsQhxM.jpg"
+      },
+      {
+        "id": 24045,
+        "name": "Joseph Gordon-Levitt",
+        "character": "Arthur",
+        "order": 1,
+        "profile_path": "/zSuXKFHSyBIQPTbBLqv8DAkJhFk.jpg"
+      },
+      {
+        "id": 2524,
+        "name": "Tom Hardy",
+        "character": "",
+        "order": 2,
+        "profile_path": null
+      }
+    ],
+    "crew": [
+      { "id": 525, "name": "Christopher Nolan", "job": "Director", "department": "Directing" }
+    ]
+  }
+}

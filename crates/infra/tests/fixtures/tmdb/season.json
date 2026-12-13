@@ -1,0 +1,31 @@
+{
+  "_id": "5256c8c219c2956ff604858a",
+  "air_date": "2011-04-17",
+  "episodes": [
+    {
+      "air_date": "2011-04-17",
+      "episode_number": 1,
+      "id": 63056,
+      "name": "L'Hiver vient",
+      "overview": "Le roi Robert Baratheon rend visite à Winterfell.",
+      "runtime": 62,
+      "season_number": 1,
+      "still_path": "/wrGWeW4WKxnaeA8sxJb2T9O6ryo.jpg"
+    },
+    {
+      "air_date": "2011-04-24",
+      "episode_number": 2,
+      "id": 63057,
+      "name": "La Route royale",
+      "overview": "",
+      "runtime": 0,
+      "season_number": 1,
+      "still_path": null
+    }
+  ],
+  "id": 3624,
+  "name": "Saison 1",
+  "overview": "",
+  "poster_path": "/wgfKiqzuMrFIkU1M68DDDY8kGC1.jpg",
+  "season_number": 1
+}

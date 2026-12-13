@@ -1,0 +1,52 @@
+{
+  "backdrop_path": "/tsRy63Mu5cu8etL1X7ZLyf7UP1M.jpg",
+  "first_air_date": "2011-04-17",
+  "genres": [
+    { "id": 10765, "name": "Science-Fiction & Fantastique" },
+    { "id": 18, "name": "Drame" }
+  ],
+  "id": 1399,
+  "name": "Game of Thrones",
+  "original_name": "Game of Thrones",
+  "overview": "Il y a très longtemps, à une époque oubliée, une force a détruit l'équilibre des saisons.",
+  "poster_path": "/1XS1oqL89opfnbLl8WnZY1O1uJx.jpg",
+  "vote_average": 8.4,
+  "seasons": [
+    {
+      "air_date": "2010-12-05",
+      "episode_count": 64,
+      "id": 3627,
+      "name": "Épisodes spéciaux",
+      "overview": "",
+      "poster_path": null,
+      "season_number": 0
+    },
+    {
+      "air_date": "2011-04-17",
+      "episode_count": 10,
+      "id": 3624,
+      "name": "Saison 1",
+      "overview": "",
+      "poster_path": "/wgfKiqzuMrFIkU1M68DDDY8kGC1.jpg",
+      "season_number": 1
+    }
+  ],
+  "credits": {
+    "cast": [
+      {
+        "id": 22970,
+        "name": "Peter Dinklage",
+        "character": "Tyrion Lannister",
+        "order": 1,
+        "profile_path": "/xuB7b4GbARu4HN6gq5zMqjGbkwF.jpg"
+      },
+      {
+        "id": 239019,
+        "name": "Kit Harington",
+        "character": "Jon Snow",
+        "order": 0,
+        "profile_path": "/dRXyCt0TZfKVQSdFkKqiI8gVlYt.jpg"
+      }
+    ]
+  }
+}

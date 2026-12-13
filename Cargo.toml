@@ -30,6 +30,9 @@ lofty = "0.26"
 libmpv2 = "7"
 libmpv2-sys = "4"
 libc = "0.2"
+# HTTP client of the TMDB adapter (ARCHITECTURE §4). Never in `core`. rustls with the
+# system trust store: no OpenSSL link, and corporate CAs keep working.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 # YAML corpus of the recognition tests. Dev-dependency only.
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 

@@ -513,7 +513,7 @@ mod tests {
     fn descriptors_cover_every_key_with_matching_defaults() {
         let defaults = Settings::default();
         let descriptors = Settings::descriptors();
-        assert_eq!(descriptors.len(), 8);
+        assert_eq!(descriptors.len(), 10);
         for d in descriptors {
             assert_eq!(defaults.get(&d.key), Some(d.default));
         }

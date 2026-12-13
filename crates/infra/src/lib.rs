@@ -1,4 +1,4 @@
-//! Port implementations (filesystem, SMB, keyring, system clock). SQLite lives in `om-repo`.
+//! Port implementations (filesystem, SMB, keyring, TMDB, system clock). SQLite lives in `om-repo`.
 
 mod audio_tags;
 mod clock;
@@ -7,6 +7,7 @@ mod local_source;
 mod secret_store;
 mod smb_source;
 mod source_factory;
+mod tmdb;
 
 pub use audio_tags::LoftyTagReader;
 pub use clock::SystemClock;
@@ -15,3 +16,4 @@ pub use local_source::LocalFolderProvider;
 pub use secret_store::KeyringSecretStore;
 pub use smb_source::{InvalidSmbLocation, SmbLocation, SmbSourceProvider};
 pub use source_factory::DefaultSourceProviderFactory;
+pub use tmdb::{TmdbInitError, TmdbProvider};

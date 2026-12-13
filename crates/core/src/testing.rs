@@ -1,8 +1,10 @@
 //! In-memory fakes of ports, reusable by other crates' tests.
 
 pub mod contract;
+mod metadata;
 mod repositories;
 
+pub use metadata::MemoryMetadataProvider;
 pub use repositories::MemoryRepositories;
 
 use std::collections::BTreeMap;
