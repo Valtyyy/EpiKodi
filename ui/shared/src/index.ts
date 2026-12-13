@@ -47,6 +47,10 @@ export type { SeriesDetailView } from "./generated/SeriesDetailView";
 export type { SeriesQuery } from "./generated/SeriesQuery";
 export type { SeriesSort } from "./generated/SeriesSort";
 export type { SeriesView } from "./generated/SeriesView";
+export type { MediaKind } from "./generated/MediaKind";
+export type { PlaybackState } from "./generated/PlaybackState";
+export type { PlaybackStatus } from "./generated/PlaybackStatus";
+export type { SeekTo } from "./generated/SeekTo";
 
 export {
   useRovingGrid,

@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use om_core::{PlayTarget, PlayerCommand, PlayerEvent};
+use om_core::{EndReason, LoadId, PlayTarget, PlayerCommand, PlayerEvent};
 use player_mpv::{MpvEngine, MpvOptions};
 use tokio::sync::broadcast;
 
@@ -64,9 +64,25 @@ pub async fn until(
     seen
 }
 
+/// The identity `load` gives its command.
+pub const LOAD: LoadId = LoadId(1);
+
 pub fn load(path: &Path, start_s: Option<f64>) -> PlayerCommand {
+    load_as(LOAD, path, start_s)
+}
+
+pub fn load_as(load: LoadId, path: &Path, start_s: Option<f64>) -> PlayerCommand {
     PlayerCommand::Load {
+        load,
         target: PlayTarget::file(path).unwrap(),
         start_s,
+    }
+}
+
+/// The reason of an `EndFile`, `None` for any other event.
+pub fn end_reason(event: Option<&PlayerEvent>) -> Option<EndReason> {
+    match event {
+        Some(PlayerEvent::EndFile { reason, .. }) => Some(*reason),
+        _ => None,
     }
 }

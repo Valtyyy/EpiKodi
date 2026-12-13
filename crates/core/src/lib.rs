@@ -13,6 +13,7 @@ pub mod library;
 pub mod metadata;
 pub mod music_metadata;
 pub mod ping;
+pub mod playback;
 pub mod player;
 pub mod recognition;
 pub mod repository;
@@ -56,9 +57,11 @@ pub use music_metadata::{
     ReleaseTrack,
 };
 pub use ping::{PingReply, PingService};
+pub use playback::{
+    PlaybackService, PlaybackState, PlaybackStatus, SeekTo, StreamGateway, UI_PROGRESS_INTERVAL,
+};
 pub use player::{
-    EndReason, PlayTarget, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent,
-    report_playback_activity,
+    EndReason, LoadId, PlayTarget, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent,
 };
 pub use recognition::{
     DEFAULT_REVIEW_THRESHOLD, Guess, Recognition, is_video, recognize, year_from_unix_ms,

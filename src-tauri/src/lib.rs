@@ -5,7 +5,7 @@ mod ui_bridge;
 #[cfg(target_os = "linux")]
 mod video_surface;
 
-use om_core::{EnrichmentService, ScanService, SettingsService, SourceRegistry};
+use om_core::{EnrichmentService, PlaybackService, ScanService, SettingsService, SourceRegistry};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// Smallest inner size the window can be resized to, in logical pixels.
@@ -33,6 +33,9 @@ pub fn run() {
             // Enrichment queue: resumes the jobs of the previous run, then
             // follows scans, key changes and the network (§4).
             tauri::async_runtime::spawn(app.state::<EnrichmentService>().inner().clone().run());
+            // The shared playback state follows the engine, before the window
+            // can load anything.
+            tauri::async_runtime::spawn(app.state::<PlaybackService>().inner().clone().run());
 
             let mut view = app.state::<SettingsService>().view();
             let window =
@@ -45,7 +48,11 @@ pub fn run() {
                     .transparent(true)
                     .build()?;
             if let Some(video) = video {
-                show_video(&window, video);
+                show_video(
+                    &window,
+                    video,
+                    app.state::<PlaybackService>().inner().clone(),
+                );
             }
 
             // Hot-apply `interface.window_decorations`: no restart needed (C7).
@@ -73,6 +80,14 @@ pub fn run() {
             commands::library::list_series,
             commands::library::series_detail,
             commands::ping::ping,
+            commands::playback::get_playback_state,
+            commands::playback::play,
+            commands::playback::pause,
+            commands::playback::resume,
+            commands::playback::toggle_pause,
+            commands::playback::stop,
+            commands::playback::seek,
+            commands::playback::set_volume,
             commands::settings::get_settings,
             commands::settings::update_settings,
             commands::settings::set_secret,
@@ -89,51 +104,53 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
-            // No new job starts once the app quits; one cut short is
-            // recovered at the next start.
-            if let tauri::RunEvent::Exit = event
-                && let Some(enrichment) = app.try_state::<EnrichmentService>()
-            {
-                enrichment.shutdown();
+            if let tauri::RunEvent::Exit = event {
+                // No new job starts once the app quits; one cut short is
+                // recovered at the next start.
+                if let Some(enrichment) = app.try_state::<EnrichmentService>() {
+                    enrichment.shutdown();
+                }
+                if let Some(playback) = app.try_state::<PlaybackService>() {
+                    playback.shutdown();
+                }
             }
         });
 }
 
-fn show_video<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, video: bootstrap::Video) {
-    let bootstrap::Video { engine, output } = video;
-    // Tauri state keeps the engine alive for the whole run: dropping its last
-    // reference stops the `mpv` thread. `PlaybackService` (#58) will take it from here.
-    window.manage(engine.clone());
+fn show_video<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    video: bootstrap::Video,
+    playback: PlaybackService,
+) {
+    let bootstrap::Video { output } = video;
     #[cfg(target_os = "linux")]
     video_surface::install(window, output);
     #[cfg(not(target_os = "linux"))]
-    let _ = output;
+    let _ = (window, output);
 
-    // Development only, until `PlaybackService` (#58) and the playback screen
-    // (#64): the load waits for the surface's render context in the engine.
+    // Development only, until the playback screen (#64) can start a work: the
+    // load waits for the surface's render context in the engine. Through the
+    // service, so the state follows this load (no work, no title).
     #[cfg(debug_assertions)]
     if let Ok(path) = std::env::var("OPEN_MOSAIK_DEV_PLAY") {
-        let mut events = engine.subscribe();
         tauri::async_runtime::spawn(async move {
-            while let Ok(event) = events.recv().await {
-                if let om_core::PlayerEvent::Error(message) = event {
-                    eprintln!("OPEN_MOSAIK_DEV_PLAY : {message}");
-                }
-            }
-        });
-        tauri::async_runtime::spawn(async move {
-            let command =
-                om_core::PlayTarget::file(path).map(|target| om_core::PlayerCommand::Load {
-                    target,
-                    start_s: None,
-                });
-            let result = match command {
-                Ok(command) => engine.send(command).await,
-                Err(e) => Err(e),
+            let mut states = playback.subscribe();
+            let target = match om_core::PlayTarget::file(path) {
+                Ok(target) => target,
+                Err(e) => return eprintln!("OPEN_MOSAIK_DEV_PLAY : {e}"),
             };
-            if let Err(e) = result {
-                eprintln!("OPEN_MOSAIK_DEV_PLAY : {e}");
+            if let Err(e) = playback.play_file(target).await {
+                return eprintln!("OPEN_MOSAIK_DEV_PLAY : {}", e.message);
+            }
+            if let Ok(state) = states
+                .wait_for(|s| s.status == om_core::PlaybackStatus::Error)
+                .await
+                && let Some(error) = &state.error
+            {
+                eprintln!("OPEN_MOSAIK_DEV_PLAY : {}", error.message);
             }
         });
     }
+    #[cfg(not(debug_assertions))]
+    let _ = playback;
 }

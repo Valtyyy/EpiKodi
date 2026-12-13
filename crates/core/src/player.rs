@@ -4,12 +4,9 @@
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use async_trait::async_trait;
-use tokio::sync::{broadcast, watch};
-
-use crate::{UiBridge, UiEvent};
+use tokio::sync::broadcast;
 
 /// What the engine may open: a local file or the loopback stream gateway.
 ///
@@ -75,11 +72,27 @@ impl fmt::Display for PlayTarget {
     }
 }
 
+/// Identity of one `Load`, chosen by the caller and echoed by the engine on
+/// that load's `FileLoaded` and `EndFile`. Loads overlap (a `Load` replaces a
+/// file whose end is still to come, a deferred `Load` may never run): only
+/// this identity tells which file an event is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LoadId(pub u64);
+
+impl fmt::Display for LoadId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{}", self.0)
+    }
+}
+
 /// Commands accepted by the engine. Track selection comes with #59.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerCommand {
-    /// Replaces the current file. `start_s` resumes at that position.
+    /// Replaces the current file. `start_s` resumes at that position. Every
+    /// accepted `Load` ends with an `EndFile` carrying `load`, unless a later
+    /// `Load` or a `Stop` replaces it before it opens.
     Load {
+        load: LoadId,
         target: PlayTarget,
         start_s: Option<f64>,
     },
@@ -107,14 +120,22 @@ pub enum EndReason {
 /// Engine events, published to every subscriber.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerEvent {
-    FileLoaded,
+    /// The file of this load is open.
+    FileLoaded(LoadId),
     /// Current position, in seconds. Rate-limited by the engine.
     Position(f64),
     /// Duration of the current file, in seconds.
     Duration(f64),
     Paused(bool),
-    EndFile(EndReason),
-    /// A failure reported by the engine (unreadable file, decoder error...).
+    /// The file of this load stopped, or could not be opened. `error` says
+    /// why (unreadable file, decoder error...) when `reason` is `Error`.
+    EndFile {
+        load: LoadId,
+        reason: EndReason,
+        error: Option<String>,
+    },
+    /// A problem tied to no load (the video surface went away...): playback
+    /// goes on. A failed load is reported by its `EndFile`.
     Error(String),
     /// The engine is gone: every later command returns `EngineStopped`.
     Stopped,
@@ -141,114 +162,9 @@ pub trait PlayerEngine: Send + Sync {
     fn subscribe(&self) -> broadcast::Receiver<PlayerEvent>;
 }
 
-/// Tells the TV interface when a file is open *and* its video is drawn, so
-/// that it turns transparent over the video. `video_drawn` is the surface's
-/// renderer state: without it (no surface, GL failure, renderer gone) a file
-/// plays without video and the interface stays opaque, never showing through
-/// the transparent window. Runs until the engine is gone.
-pub async fn report_playback_activity(
-    mut events: broadcast::Receiver<PlayerEvent>,
-    mut video_drawn: watch::Receiver<bool>,
-    ui: Arc<dyn UiBridge>,
-) {
-    let mut file_open = false;
-    let mut active = false;
-    let mut drawn_open = true;
-    loop {
-        tokio::select! {
-            event = events.recv() => match event {
-                Ok(PlayerEvent::FileLoaded) => file_open = true,
-                Ok(PlayerEvent::EndFile(_) | PlayerEvent::Stopped) => file_open = false,
-                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
-            },
-            // A closed channel keeps its last value: stop polling it.
-            changed = video_drawn.changed(), if drawn_open => drawn_open = changed.is_ok(),
-        }
-        let now = file_open && *video_drawn.borrow_and_update();
-        if now != active {
-            active = now;
-            ui.send(UiEvent::Playback { active });
-        }
-    }
-    if active {
-        ui.send(UiEvent::Playback { active: false });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::RecordingUiBridge;
-
-    #[tokio::test]
-    async fn playback_activity_follows_the_open_file() {
-        let (tx, rx) = broadcast::channel(16);
-        let (_drawn, drawn_rx) = watch::channel(true);
-        let ui = Arc::new(RecordingUiBridge::default());
-        let relay = tokio::spawn(report_playback_activity(rx, drawn_rx, ui.clone()));
-        for event in [
-            PlayerEvent::FileLoaded,
-            PlayerEvent::Position(1.0),
-            PlayerEvent::EndFile(EndReason::Eof),
-            PlayerEvent::EndFile(EndReason::Stop),
-            PlayerEvent::FileLoaded,
-            PlayerEvent::FileLoaded,
-            PlayerEvent::Stopped,
-        ] {
-            tx.send(event).unwrap();
-        }
-        drop(tx);
-        relay.await.unwrap();
-        assert_eq!(
-            ui.events(),
-            vec![
-                UiEvent::Playback { active: true },
-                UiEvent::Playback { active: false },
-                UiEvent::Playback { active: true },
-                UiEvent::Playback { active: false },
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn without_drawn_video_the_interface_stays_opaque() {
-        let (tx, rx) = broadcast::channel(16);
-        let (_drawn, drawn_rx) = watch::channel(false);
-        let ui = Arc::new(RecordingUiBridge::default());
-        let relay = tokio::spawn(report_playback_activity(rx, drawn_rx, ui.clone()));
-        tx.send(PlayerEvent::FileLoaded).unwrap();
-        tx.send(PlayerEvent::EndFile(EndReason::Eof)).unwrap();
-        drop(tx);
-        relay.await.unwrap();
-        assert_eq!(ui.events(), vec![]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn playback_activity_follows_the_renderer_during_a_file() {
-        let (tx, rx) = broadcast::channel(16);
-        let (drawn, drawn_rx) = watch::channel(false);
-        let ui = Arc::new(RecordingUiBridge::default());
-        let relay = tokio::spawn(report_playback_activity(rx, drawn_rx, ui.clone()));
-        let settle = || tokio::time::sleep(std::time::Duration::from_millis(20));
-
-        tx.send(PlayerEvent::FileLoaded).unwrap();
-        settle().await;
-        drawn.send(true).unwrap();
-        settle().await;
-        drawn.send(false).unwrap();
-        settle().await;
-        drop(drawn);
-        drop(tx);
-        relay.await.unwrap();
-        assert_eq!(
-            ui.events(),
-            vec![
-                UiEvent::Playback { active: true },
-                UiEvent::Playback { active: false },
-            ]
-        );
-    }
 
     #[test]
     fn file_target_must_be_absolute() {

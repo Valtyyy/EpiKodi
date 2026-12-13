@@ -219,6 +219,23 @@ impl MediaRepository for Media {
         Ok(files)
     }
 
+    async fn list_item_files(&self, item_id: &str) -> Result<Vec<MediaFile>, AppError> {
+        let mut files: Vec<_> = self.0.read(|db| {
+            db.files
+                .values()
+                .filter(|f| f.media_item_id.as_deref() == Some(item_id))
+                .map(|f| MediaFile {
+                    has_audio_tags: db.audio_tags.contains_key(&f.id),
+                    ..f.clone()
+                })
+                .collect()
+        });
+        files.sort_by(|a: &MediaFile, b| {
+            (&a.source_id, &a.rel_path).cmp(&(&b.source_id, &b.rel_path))
+        });
+        Ok(files)
+    }
+
     async fn upsert_files(
         &self,
         source_id: &str,

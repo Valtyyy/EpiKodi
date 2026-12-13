@@ -43,10 +43,22 @@ export function createTauriApiClient(): TvApiClient {
     listArtists: (query) => call("list_artists", { query }),
     listAlbums: (query) => call("list_albums", { query }),
     albumDetail: (albumId) => call("album_detail", { albumId }),
+    getPlaybackState: () => call("get_playback_state"),
+    play: (mediaItemId) => call("play", { mediaItemId }),
+    pause: () => call("pause"),
+    resume: () => call("resume"),
+    togglePause: () => call("toggle_pause"),
+    stop: () => call("stop"),
+    seek: (to) => call("seek", { to }),
+    // `u8` on the Rust side: a fraction or an out-of-range number would not deserialize.
+    setVolume: (volume) =>
+      call("set_volume", { volume: Math.round(Math.min(Math.max(volume, 0), 100)) }),
     onUiEvent: (listener) => {
       // Rejects outside Tauri (`pnpm dev` in a browser): no backend, so no events.
       const unlisten = listen<UiEvent>(UI_EVENT, (e) => listener(e.payload)).catch(() => undefined);
-      return () => void unlisten.then((stop) => stop?.());
+      return Object.assign(() => void unlisten.then((stop) => stop?.()), {
+        ready: unlisten.then(() => undefined),
+      });
     },
   };
 }

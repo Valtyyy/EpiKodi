@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AlbumQuery, MovieQuery, SettingsSnapshot, UiEvent } from "../index";
-import { createFakeApiClient } from "./fake";
+import { createFakeApiClient, sampleMovies } from "./fake";
 
 const empty: SettingsSnapshot = { entries: [], secrets: [], warnings: [] };
 
@@ -18,6 +18,35 @@ describe("fake source health", () => {
       { source_id: "nas", health: "slow" },
     ]);
     expect(seen).toHaveLength(2);
+  });
+});
+
+describe("fake playback", () => {
+  it("plays a known work, follows the controls and pushes every change", async () => {
+    const client = createFakeApiClient(empty, [], [], sampleMovies(1));
+    const seen: UiEvent[] = [];
+    client.onUiEvent((e) => seen.push(e));
+
+    await expect(client.play("nope")).rejects.toMatchObject({ code: "not_found" });
+    await expect(client.pause()).rejects.toMatchObject({ code: "not_playing" });
+    await client.play("movie-1");
+    await client.togglePause();
+    await client.seek({ mode: "relative", seconds: -10 });
+    await client.setVolume(140);
+
+    expect(await client.getPlaybackState()).toMatchObject({
+      status: "paused",
+      media_item_id: "movie-1",
+      title: "Film 0001",
+      kind: "movie",
+      position_ms: 0,
+      volume: 100,
+      video_active: true,
+    });
+    await client.stop();
+    expect((await client.getPlaybackState()).status).toBe("idle");
+    expect(seen.map((e) => e.type)).toEqual(Array(5).fill("playback"));
+    expect(client._playRequests()).toEqual(["nope", "movie-1"]);
   });
 });
 

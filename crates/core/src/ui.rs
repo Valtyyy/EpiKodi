@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::{InputAction, SourceHealth};
+use crate::{InputAction, PlaybackState, SourceHealth};
 
 /// Everything core pushes to the TV interface. Serialised as `{ "type": ..., ... }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -18,9 +18,11 @@ pub enum UiEvent {
         source_id: String,
         health: SourceHealth,
     },
-    /// A file is open in the player, or no longer is. While active, the TV
-    /// interface stays transparent over the video (ADR-0002, plan A).
-    Playback { active: bool },
+    /// The shared playback state changed (`PlaybackService`). Progress alone
+    /// is rate-limited; the current state comes from `get_playback_state`.
+    /// While `state.video_active`, the TV interface stays transparent over
+    /// the video (ADR-0002, plan A).
+    Playback { state: PlaybackState },
 }
 
 /// Implemented with `AppHandle::emit` in `src-tauri`; services never see Tauri.
@@ -35,10 +37,13 @@ mod tests {
 
     #[test]
     fn playback_wire_format() {
-        let json = serde_json::to_value(UiEvent::Playback { active: true }).unwrap();
-        assert_eq!(
-            json,
-            serde_json::json!({ "type": "playback", "active": true })
-        );
+        let json = serde_json::to_value(UiEvent::Playback {
+            state: PlaybackState::default(),
+        })
+        .unwrap();
+        assert_eq!(json["type"], "playback");
+        assert_eq!(json["state"]["status"], "idle");
+        assert_eq!(json["state"]["video_active"], false);
+        assert_eq!(json["state"]["media_item_id"], serde_json::Value::Null);
     }
 }

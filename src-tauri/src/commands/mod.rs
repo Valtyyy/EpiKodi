@@ -6,6 +6,7 @@
 pub mod input;
 pub mod library;
 pub mod ping;
+pub mod playback;
 pub mod settings;
 pub mod sources;
 pub mod window;
