@@ -14,6 +14,7 @@ use om_core::{
     SettingWarning, SettingsService, SettingsView, SourceRegistry, SourceService, UiBridge,
 };
 use player_mpv::{MpvEngine, MpvOptions, VideoOutput};
+use remote_api::LoopbackStreamGateway;
 use tauri::Manager;
 use tokio::sync::{Semaphore, watch};
 
@@ -225,8 +226,9 @@ async fn assemble(
         Arc::new(SystemClock),
         events.clone(),
     );
-    // No stream gateway yet (#63): share files are refused with
-    // `smb_playback_unavailable`, never handed to mpv as `smb://`.
+    // Share files reach mpv through the loopback gateway, never as `smb://`
+    // (ADR-0004 §2). It binds 127.0.0.1 at the first share played: a failed
+    // bind refuses that play with `smb_playback_unavailable`, not the startup.
     let playback = PlaybackService::new(
         player.engine,
         player.video_drawn,
@@ -234,7 +236,7 @@ async fn assemble(
         repos.progress.clone(),
         repos.sources.clone(),
         registry.clone(),
-        None,
+        Some(Arc::new(LoopbackStreamGateway::new())),
         settings.view(),
         Arc::new(SystemClock),
         ui.clone(),

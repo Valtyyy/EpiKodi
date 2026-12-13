@@ -566,7 +566,10 @@ mod tests {
         async fn locate(&self, entry: &EntryRef) -> Result<PlaybackLocator, SourceError> {
             self.behave().await;
             self.call_result.lock().unwrap().clone()?;
-            Ok(PlaybackLocator::Gateway(entry.clone()))
+            Ok(PlaybackLocator::Gateway {
+                entry: entry.clone(),
+                size: 0,
+            })
         }
 
         async fn read_at(

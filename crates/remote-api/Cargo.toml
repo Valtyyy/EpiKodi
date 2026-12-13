@@ -7,10 +7,15 @@ publish = false
 
 [dependencies]
 om-core = { path = "../core" }
-axum.workspace = true
+# `tokio` and `http1` for `axum::serve`: the stream gateway listens (ADR-0004 §2).
+axum = { workspace = true, features = ["tokio", "http1"] }
+async-trait.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "sync"] }
 
 [dev-dependencies]
 om-core = { path = "../core", features = ["testing"] }
 tower = { workspace = true, features = ["util"] }
 http-body-util.workspace = true
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "io-util", "time"] }

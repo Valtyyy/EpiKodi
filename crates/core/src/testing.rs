@@ -391,10 +391,14 @@ impl SourceProvider for MemorySourceProvider {
 
     async fn locate(&self, entry: &EntryRef) -> Result<PlaybackLocator, SourceError> {
         self.check_reachable()?;
-        if !self.files.lock().unwrap().contains_key(entry) {
-            return Err(SourceError::NotFound(entry.clone()));
-        }
-        Ok(PlaybackLocator::Gateway(entry.clone()))
+        let files = self.files.lock().unwrap();
+        let (contents, _) = files
+            .get(entry)
+            .ok_or_else(|| SourceError::NotFound(entry.clone()))?;
+        Ok(PlaybackLocator::Gateway {
+            entry: entry.clone(),
+            size: contents.len() as u64,
+        })
     }
 
     async fn read_at(

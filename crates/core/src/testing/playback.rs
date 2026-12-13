@@ -108,7 +108,11 @@ impl SourceProvider for CountingSource {
                     .components()
                     .fold(root.clone(), |path, part| path.join(part)),
             ),
-            None => PlaybackLocator::Gateway(entry.clone()),
+            // Nothing to read: `read_at` always answers end of file.
+            None => PlaybackLocator::Gateway {
+                entry: entry.clone(),
+                size: 0,
+            },
         })
     }
 

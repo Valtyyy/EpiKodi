@@ -28,7 +28,8 @@ use crate::{
 /// The source is `Unreachable` (or not loaded): refused at once, without
 /// waiting for a network deadline (C6).
 pub const SOURCE_UNREACHABLE: &str = "source_unreachable";
-/// The file is on a share, and the stream gateway (#63) is not there yet.
+/// The file is on a share, and no stream gateway can serve it: none was
+/// given, or its loopback listener could not start.
 pub const SMB_PLAYBACK_UNAVAILABLE: &str = "smb_playback_unavailable";
 /// libmpv could not start, or the engine is gone.
 pub const PLAYER_UNAVAILABLE: &str = "player_unavailable";
@@ -68,13 +69,16 @@ const DEFAULT_VOLUME: u8 = 100;
 /// `http://127.0.0.1:<port>/stream/<token>`, never through `smb://`.
 #[async_trait]
 pub trait StreamGateway: Send + Sync {
-    /// Opens a session serving `entry` through `provider.read_at` and returns
-    /// the loopback target for mpv. The gateway keeps one session: opening a
-    /// new one revokes the previous token.
+    /// Opens a session serving `entry`, `size` bytes long, through
+    /// `provider.read_at` and returns the loopback target for mpv. The
+    /// gateway keeps one session: opening a new one revokes the previous
+    /// token. `provider` is the registry's guarded one, so failed reads count
+    /// toward the source's health.
     async fn open(
         &self,
         provider: Arc<dyn SourceProvider>,
         entry: EntryRef,
+        size: u64,
     ) -> Result<PlayTarget, AppError>;
 
     /// Revokes the current session's token, if any: playback stopped.
@@ -264,7 +268,7 @@ struct Inner {
     /// gateway is known before any provider call (C6).
     sources: Arc<dyn SourceRepository>,
     registry: SourceRegistry,
-    /// `None` until the gateway exists (#63): share files are refused cleanly.
+    /// `None`: share files are refused cleanly, never given to mpv as `smb://`.
     gateway: Option<Arc<dyn StreamGateway>>,
     ui: Arc<dyn UiBridge>,
     state: watch::Sender<PlaybackState>,
@@ -281,8 +285,18 @@ struct Inner {
     /// (replaced, stopped) are ignored. `None` once stopped. Locked across
     /// the state update, so the pair never disagrees (`update_load`).
     load: Mutex<Option<LoadId>>,
+    /// The target last sent to the engine, until `stop`. Its gateway session
+    /// is revoked once mpv no longer reads it: a share file followed by a
+    /// local one, or a `stop` racing a newer `play` that then fails before
+    /// opening its own session, must not leave the token valid.
+    loaded: Mutex<Option<PlayTarget>>,
     /// Orders the engine commands of `play` and `stop` with their state.
     commands: tokio::sync::Mutex<()>,
+    /// Held across the request check and `StreamGateway::open`: an older
+    /// `play` finishing its open late would otherwise revoke the session of
+    /// a newer one. `stop` takes it around its own check and `close`. Not
+    /// `commands`: an open is local (loopback bind, token), never the network.
+    opening: tokio::sync::Mutex<()>,
     /// mpv's `pause`, which the state only shows once a file is open:
     /// `toggle_pause` during `Loading` needs it.
     engine_paused: AtomicBool,
@@ -357,8 +371,12 @@ fn file_missing() -> AppError {
 fn smb_unavailable() -> AppError {
     AppError::new(
         SMB_PLAYBACK_UNAVAILABLE,
-        "La lecture depuis un partage réseau n'est pas encore disponible.",
+        "La lecture depuis un partage réseau est indisponible.",
     )
+}
+
+fn cancelled() -> AppError {
+    AppError::new(PLAYBACK_CANCELLED, "Lecture annulée.")
 }
 
 fn player_unavailable() -> AppError {
@@ -554,7 +572,9 @@ impl PlaybackService {
                 request: AtomicU64::new(0),
                 next_load: AtomicU64::new(0),
                 load: Mutex::new(None),
+                loaded: Mutex::new(None),
                 commands: tokio::sync::Mutex::new(()),
+                opening: tokio::sync::Mutex::new(()),
                 engine_paused: AtomicBool::new(false),
                 stop: watch::channel(false).0,
                 tracker: Mutex::new(Tracker::default()),
@@ -624,7 +644,7 @@ impl PlaybackService {
         let files = self.inner.media.list_item_files(media_item_id).await?;
         let file = self.pick(files)?;
         let resume_from_ms = self.resume_from(&item).await;
-        let target = self.locate(&file).await?;
+        let target = self.locate(&file, request).await?;
         let loading = PlaybackState {
             media_item_id: Some(item.id),
             title: Some(item.title),
@@ -690,7 +710,7 @@ impl PlaybackService {
             if let Some(gateway) = &self.inner.gateway {
                 gateway.revoke(&target);
             }
-            return Err(AppError::new(PLAYBACK_CANCELLED, "Lecture annulée."));
+            return Err(cancelled());
         }
         let load = LoadId(self.inner.next_load.fetch_add(1, Ordering::SeqCst) + 1);
         let start_s = loading
@@ -705,6 +725,14 @@ impl PlaybackService {
                 ..loading
             };
         });
+        let replaced = lock(&self.inner.loaded).replace(target.clone());
+        // A share session is already revoked by the open of the next one;
+        // not when the next file is local.
+        if let (Some(gateway), Some(previous)) = (&self.inner.gateway, replaced)
+            && previous != target
+        {
+            gateway.revoke(&previous);
+        }
         // mpv keeps `pause` from one file to the next: a new file starts playing.
         let sent = match engine.send(PlayerCommand::SetPaused(false)).await {
             Ok(()) => {
@@ -815,7 +843,7 @@ impl PlaybackService {
     /// Stops playback and goes back to idle. Also cancels a `play` still
     /// locating its file.
     pub async fn stop(&self) -> Result<(), AppError> {
-        self.inner.request.fetch_add(1, Ordering::SeqCst);
+        let stopped = self.inner.request.fetch_add(1, Ordering::SeqCst) + 1;
         let engine = self.engine()?;
         let _commands = self.inner.commands.lock().await;
         // Before the command: the end of the stopped file, and a `FileLoaded`
@@ -827,8 +855,23 @@ impl PlaybackService {
             *lock(&self.inner.load) = previous;
             return Err(player_error(e));
         }
+        // A `play` that came after this `stop` may already have opened its
+        // own session while the engine stopped: closing would cut it. Its
+        // session replaces, so revokes, the stopped one.
+        // Under `opening`: such a `play` opens either before the check (and
+        // is kept) or after the close, never in between.
+        let stopped_target = lock(&self.inner.loaded).take();
         if let Some(gateway) = &self.inner.gateway {
-            gateway.close();
+            // The stopped file's own session, whatever came after: a newer
+            // `play` failing before its open would otherwise leave it valid.
+            // A newer session has another token, so it is left alone.
+            if let Some(target) = &stopped_target {
+                gateway.revoke(target);
+            }
+            let _opening = self.inner.opening.lock().await;
+            if self.inner.request.load(Ordering::SeqCst) == stopped {
+                gateway.close();
+            }
         }
         self.update(|state| *state = PlaybackState::idle(state.volume));
         Ok(())
@@ -855,7 +898,7 @@ impl PlaybackService {
 
     /// Turns a library file into what mpv may open: an absolute path, or the
     /// loopback gateway for a share (never `smb://`, ADR-0004).
-    async fn locate(&self, file: &MediaFile) -> Result<PlayTarget, AppError> {
+    async fn locate(&self, file: &MediaFile, request: u64) -> Result<PlayTarget, AppError> {
         // The registry's last known state: no call to the provider (C6).
         match self.inner.registry.health(&file.source_id) {
             Some(SourceHealth::Online | SourceHealth::Slow) => {}
@@ -879,8 +922,14 @@ impl PlaybackService {
         let entry = EntryRef::new(file.rel_path.clone()).map_err(locate_error)?;
         match provider.locate(&entry).await.map_err(locate_error)? {
             PlaybackLocator::LocalPath(path) => PlayTarget::file(path).map_err(player_error),
-            PlaybackLocator::Gateway(entry) => match &self.inner.gateway {
-                Some(gateway) => gateway.open(provider, entry).await,
+            PlaybackLocator::Gateway { entry, size } => match &self.inner.gateway {
+                Some(gateway) => {
+                    let _opening = self.inner.opening.lock().await;
+                    if self.inner.request.load(Ordering::SeqCst) != request {
+                        return Err(cancelled());
+                    }
+                    gateway.open(provider, entry, size).await
+                }
                 None => Err(smb_unavailable()),
             },
         }
