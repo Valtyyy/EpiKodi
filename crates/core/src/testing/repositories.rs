@@ -9,13 +9,13 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 
 use super::MemorySettingsRepository;
-use super::library::{Library, LibraryDb, Queue};
+use super::library::{Library, LibraryDb, Queue, movie_page};
 use crate::repository::{conflict, not_found};
 use crate::{
     AppError, AudioTags, Clock, DeviceRepository, ExtensionRecord, ExtensionRepository,
-    ExtensionStatus, MediaFile, MediaItem, MediaRepository, NewDevice, NewExtension, NewMediaFile,
-    NewMediaItem, NewSource, PairedDevice, PlaybackProgress, ProgressRepository, Repositories,
-    Source, SourceKind, SourceRepository, SourceUpdate,
+    ExtensionStatus, MediaFile, MediaItem, MediaRepository, MovieQuery, MovieRow, NewDevice,
+    NewExtension, NewMediaFile, NewMediaItem, NewSource, Page, PairedDevice, PlaybackProgress,
+    ProgressRepository, Repositories, Source, SourceKind, SourceRepository, SourceUpdate,
 };
 
 #[derive(Default, Clone)]
@@ -323,6 +323,14 @@ impl MediaRepository for Media {
 
     async fn get_item(&self, id: &str) -> Result<Option<MediaItem>, AppError> {
         Ok(self.0.read(|db| db.items.get(id).cloned()))
+    }
+
+    async fn list_movies(
+        &self,
+        query: &MovieQuery,
+        review_threshold: f64,
+    ) -> Result<Page<MovieRow>, AppError> {
+        Ok(self.0.read(|db| movie_page(db, query, review_threshold)))
     }
 
     async fn link_file(&self, file_id: &str, item_id: &str) -> Result<(), AppError> {

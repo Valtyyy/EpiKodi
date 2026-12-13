@@ -1,6 +1,7 @@
 //! In-memory `LibraryRepository` and `EnrichmentRepository`, on the state of
 //! [`super::MemoryRepositories`]. Same contract as the SQLite ones.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -9,11 +10,11 @@ use async_trait::async_trait;
 use super::repositories::{Db, Shared};
 use crate::repository::{conflict, not_found};
 use crate::{
-    AlbumMetadata, AlbumRow, AppError, ArtistRow, ArtworkOwner, ArtworkRow, Attached,
+    AlbumMetadata, AlbumRow, AppError, ArtistRow, ArtworkKind, ArtworkOwner, ArtworkRow, Attached,
     EnrichmentJob, EnrichmentRepository, EpisodeMetadata, JobOutcome, JobStatus, LibraryRepository,
-    MatchCandidate, MediaItem, MediaKind, MovieMetadata, NewArtwork, NewCandidate, NewCredit,
-    NewParent, NewWork, NewWorkKind, PARKED_AT_MS, Provider, SeasonRow, SeriesMetadata, SeriesRow,
-    Work, WorkKind,
+    MatchCandidate, MediaItem, MediaKind, MovieMetadata, MovieQuery, MovieRow, MovieSort,
+    NewArtwork, NewCandidate, NewCredit, NewParent, NewWork, NewWorkKind, PARKED_AT_MS, Page,
+    Provider, SeasonRow, SeriesMetadata, SeriesRow, SortOrder, Work, WorkKind,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -375,6 +376,61 @@ fn attach(db: &mut Db, work: &NewWork, now: u64) -> Result<Attached, AppError> {
         file.media_item_id = Some(item_id);
     }
     Ok(attached)
+}
+
+/// `MediaRepository::list_movies`, with the order the SQL gives: the sort key
+/// first, nulls last for the year, then title and id.
+pub(super) fn movie_page(db: &Db, query: &MovieQuery, review_threshold: f64) -> Page<MovieRow> {
+    let mut rows: Vec<MovieRow> = db
+        .items
+        .values()
+        .filter(|item| item.kind == MediaKind::Movie)
+        .filter(|item| {
+            query.filter == crate::MovieFilter::All || item.needs_review(review_threshold)
+        })
+        .map(|item| MovieRow {
+            item: item.clone(),
+            year: db.library.movies.get(&item.id).and_then(|m| m.year),
+            poster_artwork_id: db
+                .library
+                .artwork
+                .iter()
+                .find(|(owner, row)| {
+                    *owner == ArtworkOwner::Item(item.id.clone()) && row.kind == ArtworkKind::Poster
+                })
+                .map(|(_, row)| row.artwork_id.clone()),
+        })
+        .collect();
+    let directed = |ord: Ordering| match query.order {
+        SortOrder::Asc => ord,
+        SortOrder::Desc => ord.reverse(),
+    };
+    rows.sort_by(|a, b| {
+        let primary = match query.sort {
+            MovieSort::Title => directed(a.item.sort_title.cmp(&b.item.sort_title)),
+            MovieSort::Year => match (a.year, b.year) {
+                (Some(x), Some(y)) => directed(x.cmp(&y)),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            },
+            MovieSort::Added => directed(a.item.added_at_ms.cmp(&b.item.added_at_ms)),
+        };
+        primary
+            .then_with(|| a.item.sort_title.cmp(&b.item.sort_title))
+            .then_with(|| a.item.id.cmp(&b.item.id))
+    });
+    let total = rows.len() as u64;
+    let items = rows
+        .into_iter()
+        .skip(query.offset as usize)
+        .take(query.limit as usize)
+        .collect();
+    Page {
+        items,
+        total,
+        offset: u64::from(query.offset),
+    }
 }
 
 fn work_of(db: &Db, item_id: &str) -> Option<Work> {

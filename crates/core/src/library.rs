@@ -14,9 +14,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::{
-    AppError, AppEvent, Attached, AudioTags, Clock, EntryRef, EventBus, Guess, LibraryRepository,
-    MediaFile, MediaRepository, NewParent, NewWork, NewWorkKind, Recognition, recognize,
-    year_from_unix_ms,
+    AppError, AppEvent, Attached, AudioTags, Clock, DEFAULT_REVIEW_THRESHOLD, EntryRef, EventBus,
+    Guess, LibraryRepository, MAX_PAGE_SIZE, MediaFile, MediaRepository, MovieQuery, MovieView,
+    NewParent, NewWork, NewWorkKind, Page, Recognition, recognize, year_from_unix_ms,
 };
 
 /// Works attached per transaction: bounds how long the write lock is held.
@@ -108,7 +108,27 @@ pub fn sort_title(title: &str) -> String {
         })
         .unwrap_or(&lower)
         .trim()
-        .to_owned()
+        .chars()
+        .map(fold_diacritic)
+        .collect()
+}
+
+/// SQLite and the fakes compare sort keys byte by byte: without folding,
+/// « Été 85 » would sort after « Zodiac ». Covers the Latin letters of the
+/// languages the interface targets; ligatures fold to their first letter,
+/// enough for ordering.
+fn fold_diacritic(c: char) -> char {
+    match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'æ' => 'a',
+        'ç' => 'c',
+        'è' | 'é' | 'ê' | 'ë' => 'e',
+        'ì' | 'í' | 'î' | 'ï' => 'i',
+        'ñ' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'œ' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' => 'u',
+        'ý' | 'ÿ' => 'y',
+        _ => c,
+    }
 }
 
 struct Inner {
@@ -191,6 +211,21 @@ impl LibraryService {
             });
         }
         Ok(report)
+    }
+
+    /// One page of the movie grid. Reads the database only: no provider, no
+    /// source (C6), so it answers offline and while a source is down.
+    pub async fn list_movies(&self, query: MovieQuery) -> Result<Page<MovieView>, AppError> {
+        let query = MovieQuery {
+            limit: query.limit.clamp(1, MAX_PAGE_SIZE),
+            ..query
+        };
+        let page = self
+            .inner
+            .media
+            .list_movies(&query, DEFAULT_REVIEW_THRESHOLD)
+            .await?;
+        Ok(page.map(|row| MovieView::new(row, DEFAULT_REVIEW_THRESHOLD)))
     }
 }
 
@@ -343,8 +378,15 @@ mod tests {
     fn sort_titles_drop_a_leading_article() {
         assert_eq!(sort_title("The Matrix"), "matrix");
         assert_eq!(sort_title("Le Voyage"), "voyage");
-        assert_eq!(sort_title("L'Odyssée"), "odyssée");
+        assert_eq!(sort_title("L'Odyssée"), "odyssee");
         assert_eq!(sort_title("The"), "the");
         assert_eq!(sort_title("Alien"), "alien");
+    }
+
+    #[test]
+    fn accented_titles_sort_with_their_base_letter() {
+        assert_eq!(sort_title("Été 85"), "ete 85");
+        assert!(sort_title("Élémentaire") < sort_title("Zodiac"));
+        assert_eq!(sort_title("Œdipe"), "odipe");
     }
 }

@@ -2,6 +2,9 @@ import type {
   AppError,
   ConnectionTest,
   InputAction,
+  MovieQuery,
+  MovieView,
+  Page,
   SecretKey,
   SecretStatus,
   SettingEntry,
@@ -126,6 +129,58 @@ function sourceView(id: string, draft: SourceDraft, hasPassword: boolean): Sourc
   };
 }
 
+/** Mirrors `MAX_PAGE_SIZE` (crates/core/src/catalog.rs). */
+const MAX_PAGE_SIZE = 200;
+
+/**
+ * `count` movies for tests and demos, in the order they entered the library. Every seventh
+ * one is « à vérifier », every third one has a poster, and one in five has no year.
+ */
+export function sampleMovies(count: number): MovieView[] {
+  return Array.from({ length: count }, (_, i) => ({
+    id: `movie-${i + 1}`,
+    title: `Film ${String(i + 1).padStart(4, "0")}`,
+    year: i % 5 === 4 ? null : 1950 + (i % 70),
+    poster: i % 3 === 0 ? String(i % 10).repeat(64) : null,
+    needs_review: i % 7 === 6,
+    watched: false,
+    favorite: false,
+  }));
+}
+
+/** Same order as the SQL of `MediaRepository::list_movies`: ties by title, then id. */
+function pageOfMovies(all: readonly MovieView[], query: MovieQuery): Page<MovieView> {
+  const dir = query.order === "asc" ? 1 : -1;
+  const text = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  const rows = all
+    .map((movie, added) => ({ movie, added }))
+    .filter(({ movie }) => query.filter === "all" || movie.needs_review);
+  rows.sort((a, b) => {
+    let primary = 0;
+    if (query.sort === "title") {
+      primary = dir * text(a.movie.title.toLowerCase(), b.movie.title.toLowerCase());
+    } else if (query.sort === "added") {
+      primary = dir * (a.added - b.added);
+    } else if (a.movie.year !== null && b.movie.year !== null) {
+      primary = dir * (a.movie.year - b.movie.year);
+    } else {
+      // Unknown years last, whichever the direction.
+      primary = Number(a.movie.year === null) - Number(b.movie.year === null);
+    }
+    return (
+      primary ||
+      text(a.movie.title.toLowerCase(), b.movie.title.toLowerCase()) ||
+      text(a.movie.id, b.movie.id)
+    );
+  });
+  const limit = Math.min(Math.max(query.limit, 1), MAX_PAGE_SIZE);
+  return {
+    items: rows.slice(query.offset, query.offset + limit).map((r) => structuredClone(r.movie)),
+    total: rows.length,
+    offset: query.offset,
+  };
+}
+
 /**
  * In-memory TvApiClient (hence also an ApiClient) mimicking the Rust semantics (bounds,
  * env locks, write-only secrets) closely enough for component tests. Secret values are kept in a private
@@ -135,10 +190,15 @@ export function createFakeApiClient(
   initial: SettingsSnapshot,
   sources: SourceStatus[] = [],
   views: SourceView[] = [],
+  /** In the order they entered the library (what the `added` sort follows). */
+  movies: MovieView[] = [],
 ) {
   const snapshot: SettingsSnapshot = structuredClone(initial);
   const sourceHealth: SourceStatus[] = structuredClone(sources);
   const sourceViews: SourceView[] = structuredClone(views);
+  const movieViews: MovieView[] = structuredClone(movies);
+  const movieRequests: MovieQuery[] = [];
+  let moviesError: AppError | null = null;
   const sourcePasswords = new Map<string, string>();
   let connectionTest: ConnectionTest = { status: "online", message: "Connexion réussie." };
   let nextSourceId = 1;
@@ -187,6 +247,10 @@ export function createFakeApiClient(
     _sourcePassword(sourceId: string): string | undefined;
     /** What the next `testSource` calls resolve with, once the draft is valid. */
     _setConnectionTest(result: ConnectionTest): void;
+    /** Queries received by `listMovies`, oldest first. */
+    _movieRequests(): MovieQuery[];
+    /** Makes `listMovies` reject with this error until called with `null`. */
+    _failMovies(error: AppError | null): void;
     /** Actions received by `sendInput`, oldest first. */
     _inputs(): InputAction[];
     /** Plays the backend's part: sends an event as `UiBridge` would (a `source_health`
@@ -301,6 +365,11 @@ export function createFakeApiClient(
       const i = sourceHealth.findIndex((h) => h.source_id === sourceId);
       if (i >= 0) sourceHealth.splice(i, 1);
     },
+    listMovies: async (query) => {
+      movieRequests.push({ ...query });
+      if (moviesError) throw structuredClone(moviesError);
+      return pageOfMovies(movieViews, query);
+    },
     onUiEvent: (listener) => {
       uiListeners.add(listener);
       return () => uiListeners.delete(listener);
@@ -309,6 +378,10 @@ export function createFakeApiClient(
     _sourcePassword: (sourceId) => sourcePasswords.get(sourceId),
     _setConnectionTest: (result) => {
       connectionTest = structuredClone(result);
+    },
+    _movieRequests: () => movieRequests.map((q) => ({ ...q })),
+    _failMovies: (error) => {
+      moviesError = error && structuredClone(error);
     },
     _inputs: () => [...inputs],
     _emitUiEvent: (event) => {

@@ -56,6 +56,12 @@ describe("Card", () => {
     expect(within(card).getByRole("presentation")).toHaveAttribute("alt", "");
   });
 
+  it("names the badge after the title and year, and can fill its cell", () => {
+    render(<Card title="Dune" subtitle="2021" badge="À vérifier" fluid />);
+    const card = screen.getByRole("button", { name: "Dune 2021 À vérifier" });
+    expect(card).toHaveClass("w-full");
+  });
+
   it("forwards activation", async () => {
     const onClick = vi.fn();
     render(<Card title="Dune" onClick={onClick} />);

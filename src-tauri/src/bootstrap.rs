@@ -361,6 +361,58 @@ mod tests {
         assert_eq!(services.registry.health("nas"), Some(SourceHealth::Online));
     }
 
+    /// The command a scan's works are read back through: the same state the
+    /// interface gets, with the scan's recognition and no network.
+    #[tokio::test]
+    async fn list_movies_command_reads_what_the_scan_recognized() {
+        let dir = std::env::temp_dir().join(format!("om-movies-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Films")).unwrap();
+        std::fs::write(dir.join("Films").join("Alien (1979).mkv"), b"x").unwrap();
+        let repos = MemoryRepositories::new(Arc::new(ManualClock::new(0))).repositories();
+        repos
+            .sources
+            .insert(om_core::NewSource {
+                id: "films".into(),
+                kind: SourceKind::Local,
+                name: "Films".into(),
+                location: dir.to_string_lossy().into_owned(),
+                credential_ref: None,
+            })
+            .await
+            .unwrap();
+        let app = tauri::test::mock_app();
+        let services = assemble(
+            repos,
+            Arc::new(MemoryEnvironment::default()),
+            Arc::new(MemorySecretStore::default()),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(RecordingUiBridge::default()),
+            Vec::new(),
+            fakes,
+        )
+        .await;
+        let scan = services.scan.clone();
+        register(&app, services);
+        scan.rescan("films").await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let query = om_core::MovieQuery {
+            sort: Default::default(),
+            order: Default::default(),
+            filter: Default::default(),
+            limit: 10,
+            offset: 0,
+        };
+        let page = crate::commands::library::list_movies(app.state(), query)
+            .await
+            .unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(
+            (page.items[0].title.as_str(), page.items[0].year),
+            ("Alien", Some(1979))
+        );
+    }
+
     /// The scan is wired to recognition, and recognition to the queue.
     #[tokio::test]
     async fn a_scanned_file_becomes_a_queued_work() {

@@ -26,6 +26,12 @@ export type { SourceDraft } from "./generated/SourceDraft";
 export type { SourceSettings } from "./generated/SourceSettings";
 export type { SourceType } from "./generated/SourceType";
 export type { SourceView } from "./generated/SourceView";
+export type { MovieFilter } from "./generated/MovieFilter";
+export type { MovieQuery } from "./generated/MovieQuery";
+export type { MovieSort } from "./generated/MovieSort";
+export type { MovieView } from "./generated/MovieView";
+export type { Page } from "./generated/Page";
+export type { SortOrder } from "./generated/SortOrder";
 
 export {
   useRovingGrid,
@@ -59,6 +65,7 @@ export {
   useApi,
   useTvApi,
   createFakeApiClient,
+  sampleMovies,
 } from "./api";
 export type { ApiClient, ApiProviderProps, TvApiClient, TvApiProviderProps } from "./api";
 

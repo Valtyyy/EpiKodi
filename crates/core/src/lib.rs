@@ -2,6 +2,7 @@
 
 pub mod artwork;
 pub mod audio_tags;
+pub mod catalog;
 pub mod clock;
 pub mod credentials;
 pub mod enrichment;
@@ -33,6 +34,9 @@ pub use artwork::{
     StoredArtwork,
 };
 pub use audio_tags::{AudioTagReader, AudioTags, is_audio};
+pub use catalog::{
+    MAX_PAGE_SIZE, MovieFilter, MovieQuery, MovieRow, MovieSort, MovieView, Page, SortOrder,
+};
 pub use clock::Clock;
 pub use credentials::{CredentialRef, CredentialStore, InvalidCredentialRef};
 pub use enrichment::EnrichmentService;
