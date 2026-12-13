@@ -1076,6 +1076,13 @@ mod tests {
         async fn get_item(&self, id: &str) -> Result<Option<crate::MediaItem>, AppError> {
             self.0.get_item(id).await
         }
+        async fn list_movies(
+            &self,
+            query: &crate::MovieQuery,
+            review_threshold: f64,
+        ) -> Result<crate::Page<crate::MovieRow>, AppError> {
+            self.0.list_movies(query, review_threshold).await
+        }
         async fn link_file(&self, file_id: &str, item_id: &str) -> Result<(), AppError> {
             self.0.link_file(file_id, item_id).await
         }

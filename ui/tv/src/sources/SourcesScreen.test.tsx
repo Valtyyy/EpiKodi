@@ -336,14 +336,17 @@ describe("SourcesScreen", () => {
 });
 
 describe("home tabs", () => {
-  it("opens on Sources and switches to Réglages with the arrows", async () => {
+  it("opens on Films and walks to Sources then Réglages with the arrows", async () => {
     const user = userEvent.setup();
     render(<App client={createFakeApiClient(snapshot, health, [films])} />);
-    expect(await screen.findByRole("heading", { name: "Sources", level: 1 })).toBeInTheDocument();
-    const sourcesTab = screen.getByRole("tab", { name: "Sources" });
-    expect(sourcesTab).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("heading", { name: "Films", level: 1 })).toBeInTheDocument();
+    const filmsTab = screen.getByRole("tab", { name: "Films" });
+    expect(filmsTab).toHaveAttribute("aria-selected", "true");
 
-    sourcesTab.focus();
+    filmsTab.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "Sources" })).toHaveFocus();
+    expect(await screen.findByRole("heading", { name: "Sources", level: 1 })).toBeInTheDocument();
     await user.keyboard("{ArrowRight}");
     expect(screen.getByRole("tab", { name: "Réglages" })).toHaveFocus();
     expect(await screen.findByRole("heading", { name: "Réglages" })).toBeInTheDocument();

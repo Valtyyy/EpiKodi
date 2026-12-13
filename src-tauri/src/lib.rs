@@ -65,6 +65,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::input::send_input,
+            commands::library::list_movies,
             commands::ping::ping,
             commands::settings::get_settings,
             commands::settings::update_settings,

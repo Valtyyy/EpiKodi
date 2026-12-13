@@ -35,7 +35,7 @@ pub(super) fn movie_work(file_id: &str, item_id: &str, title: &str, year: i32) -
     }
 }
 
-fn episode_work(file_id: &str, show: &str, season: u32, episode: u32) -> NewWork {
+pub(super) fn episode_work(file_id: &str, show: &str, season: u32, episode: u32) -> NewWork {
     let series_key = keys::series(show, None);
     NewWork {
         file_id: file_id.into(),
@@ -54,7 +54,13 @@ fn episode_work(file_id: &str, show: &str, season: u32, episode: u32) -> NewWork
     }
 }
 
-fn track_work(file_id: &str, artist: &str, album: &str, number: u32, title: &str) -> NewWork {
+pub(super) fn track_work(
+    file_id: &str,
+    artist: &str,
+    album: &str,
+    number: u32,
+    title: &str,
+) -> NewWork {
     let artist_key = keys::artist(artist);
     let album_key = keys::album(Some(&artist_key), album);
     NewWork {
@@ -85,7 +91,7 @@ fn track_work(file_id: &str, artist: &str, album: &str, number: u32, title: &str
     }
 }
 
-fn image(kind: ArtworkKind, digit: char) -> NewArtwork {
+pub(super) fn image(kind: ArtworkKind, digit: char) -> NewArtwork {
     NewArtwork {
         kind,
         stored: StoredArtwork {
@@ -97,7 +103,7 @@ fn image(kind: ArtworkKind, digit: char) -> NewArtwork {
     }
 }
 
-async fn with_files(repos: &Repositories, paths: &[(&str, &str)]) {
+pub(super) async fn with_files(repos: &Repositories, paths: &[(&str, &str)]) {
     repos
         .sources
         .insert(local("s", "Médiathèque"))

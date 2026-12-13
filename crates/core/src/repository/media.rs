@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 
-use crate::{AppError, AudioTags};
+use crate::{AppError, AudioTags, MovieQuery, MovieRow, Page};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKind {
@@ -111,4 +111,13 @@ pub trait MediaRepository: Send + Sync {
     async fn get_item(&self, id: &str) -> Result<Option<MediaItem>, AppError>;
     /// Attaches a file to a work. `not_found` if either does not exist.
     async fn link_file(&self, file_id: &str, item_id: &str) -> Result<(), AppError>;
+
+    /// One page of movies, read from the database only. `review_threshold`
+    /// decides which works the `NeedsReview` filter keeps (`MediaItem::needs_review`).
+    /// Ties of the sort fall back to title then id, so pages never overlap.
+    async fn list_movies(
+        &self,
+        query: &MovieQuery,
+        review_threshold: f64,
+    ) -> Result<Page<MovieRow>, AppError>;
 }

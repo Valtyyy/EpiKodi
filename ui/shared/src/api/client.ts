@@ -1,6 +1,9 @@
 import type {
   ConnectionTest,
   InputAction,
+  MovieQuery,
+  MovieView,
+  Page,
   ScanReport,
   SecretKey,
   SecretStatus,
@@ -48,6 +51,12 @@ export interface TvApiClient extends ApiClient {
   updateSource(sourceId: string, draft: SourceDraft, password?: string): Promise<SourceView>;
   /** Removes the source, its files and its stored password. */
   deleteSource(sourceId: string): Promise<void>;
+  /**
+   * One page of the movie grid, read from the database only: no provider and no source is
+   * contacted, so it answers offline (C6). Moves to `ApiClient` once the control API
+   * serves `GET /api/v1/movies` to the phone.
+   */
+  listMovies(query: MovieQuery): Promise<Page<MovieView>>;
   /** Events pushed by the backend (`UiBridge`). Returns the unsubscribe function. */
   onUiEvent(listener: (event: UiEvent) => void): () => void;
 }

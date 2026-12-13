@@ -11,6 +11,7 @@ import { useSettings } from "./api/settings";
 import { createTauriApiClient } from "./api/tauri";
 import { AnnouncerProvider, controlClass } from "./components";
 import { TvInput } from "./input/TvInput";
+import { MoviesScreen } from "./movies/MoviesScreen";
 import { SettingsScreen } from "./settings/SettingsScreen";
 import { SourcesScreen } from "./sources/SourcesScreen";
 import { FIRST_RUN_KEY } from "./wizard/constants";
@@ -24,6 +25,7 @@ function needsWizard(snapshot: SettingsSnapshot): boolean {
 }
 
 const TABS = [
+  { id: "movies", label: "Films", Screen: MoviesScreen },
   { id: "sources", label: "Sources", Screen: SourcesScreen },
   { id: "settings", label: "Réglages", Screen: SettingsScreen },
 ] as const;
@@ -31,13 +33,13 @@ const TABS = [
 type TabId = (typeof TABS)[number]["id"];
 
 /**
- * The two screens behind a tab bar; a tab is selected when it takes focus. Down enters
+ * The screens behind a tab bar; a tab is selected when it takes focus. Down enters
  * the screen, Up from the screen's first row comes back: each screen's roving grid keeps
  * the arrows at its edges, so the hand-over happens here.
  */
 function Home() {
   const id = useId();
-  const [tab, setTab] = useState<TabId>("sources");
+  const [tab, setTab] = useState<TabId>("movies");
   const grid = useRovingGrid({ rowLengths: [TABS.length] });
   const panel = useRef<HTMLDivElement>(null);
   const current = TABS.find((t) => t.id === tab) ?? TABS[0];

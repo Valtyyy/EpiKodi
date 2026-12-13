@@ -4,6 +4,7 @@
 //! `#[tauri::command]` macro generates next to each command.
 
 pub mod input;
+pub mod library;
 pub mod ping;
 pub mod settings;
 pub mod sources;

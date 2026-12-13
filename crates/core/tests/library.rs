@@ -8,8 +8,8 @@ use om_core::testing::{
 };
 use om_core::{
     AppEvent, AudioTags, DEFAULT_REVIEW_THRESHOLD, EventBus, HealthPolicy, JobStatus,
-    LibraryService, MediaFile, MediaKind, NewSource, Provider, Repositories, ScanService, Settings,
-    SettingsView, SourceKind, SourceRegistry, Work, WorkKind,
+    LibraryService, MediaFile, MediaKind, MovieFilter, MovieQuery, MovieSort, NewSource, Provider,
+    Repositories, ScanService, Settings, SettingsView, SourceKind, SourceRegistry, Work, WorkKind,
 };
 
 // 2026-12-13, so that the current year is known to recognition.
@@ -17,6 +17,7 @@ const START_MS: u64 = 1_797_120_000_000;
 
 struct Fixture {
     scan: ScanService,
+    library: LibraryService,
     repos: Repositories,
     disk: Arc<MemorySourceProvider>,
     tags: Arc<MemoryTagReader>,
@@ -60,10 +61,11 @@ async fn fixture() -> Fixture {
         SettingsView::fixed(Settings::default()),
         clock,
         tags.clone(),
-        library,
+        library.clone(),
     );
     Fixture {
         scan,
+        library,
         repos,
         disk,
         tags,
@@ -277,6 +279,69 @@ async fn a_low_confidence_match_is_flagged_for_review() {
         .await
         .unwrap();
     assert!(job.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn scanned_movies_are_browsable_from_the_database_alone() {
+    let f = fixture().await;
+    f.disk.put(ALIEN, b"alien", 1);
+    f.disk.put("Films/Blade.Runner.2049.1080p.mkv", b"x", 1);
+    put_library(&f.disk, &f.tags);
+    f.scan.rescan("disk").await.unwrap();
+    // The source goes away: browsing never asks it (C6).
+    f.disk.set_unreachable(true);
+
+    let query = MovieQuery {
+        sort: MovieSort::Title,
+        order: Default::default(),
+        filter: MovieFilter::All,
+        limit: 50,
+        offset: 0,
+    };
+    let page = f.library.list_movies(query).await.unwrap();
+    let titles: Vec<_> = page
+        .items
+        .iter()
+        .map(|m| (m.title.as_str(), m.year))
+        .collect();
+    assert_eq!(titles, [("Alien", Some(1979)), ("Blade Runner 2049", None)]);
+    assert_eq!(page.total, 2);
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|m| m.needs_review)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert!(page.items.iter().all(|m| m.poster.is_none()));
+
+    let flagged = f
+        .library
+        .list_movies(MovieQuery {
+            filter: MovieFilter::NeedsReview,
+            ..query
+        })
+        .await
+        .unwrap();
+    assert_eq!(flagged.total, 1);
+    assert_eq!(flagged.items[0].title, "Blade Runner 2049");
+
+    // The page size is bounded whatever the caller asks for.
+    let huge = f
+        .library
+        .list_movies(MovieQuery {
+            limit: u32::MAX,
+            ..query
+        })
+        .await
+        .unwrap();
+    assert_eq!(huge.items.len(), 2);
+    let none = f
+        .library
+        .list_movies(MovieQuery { limit: 0, ..query })
+        .await
+        .unwrap();
+    assert_eq!(none.items.len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

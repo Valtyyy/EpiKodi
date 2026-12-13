@@ -5,12 +5,18 @@
 //! Use [`crate::repository_contract_tests!`] with an `async fn(Arc<ManualClock>) -> Repositories`
 //! that returns a fresh, empty set on each call.
 
+mod catalog;
 mod library;
 
 use std::sync::Arc;
 
 use serde_json::json;
 
+pub use catalog::{
+    an_empty_library_lists_nothing, movie_pages_do_not_overlap_and_report_the_total,
+    movie_rows_carry_year_poster_and_flags, movies_are_filtered_by_review,
+    movies_are_sorted_with_stable_ties,
+};
 pub use library::{
     applied_metadata_is_read_back_and_locks_are_respected,
     attach_creates_works_with_their_parents_and_jobs,
@@ -52,6 +58,11 @@ macro_rules! repository_contract_tests {
             series_episodes_and_albums_are_enriched,
             candidates_are_kept_per_provider,
             the_queue_claims_due_jobs_and_records_outcomes,
+            movies_are_sorted_with_stable_ties,
+            movies_are_filtered_by_review,
+            movie_pages_do_not_overlap_and_report_the_total,
+            movie_rows_carry_year_poster_and_flags,
+            an_empty_library_lists_nothing,
         );
     };
     (@cases $factory:path; $($case:ident),* $(,)?) => {

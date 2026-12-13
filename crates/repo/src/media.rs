@@ -5,8 +5,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use om_core::repository::{conflict, not_found};
 use om_core::{
-    AppError, AudioTags, Clock, MediaFile, MediaItem, MediaKind, MediaRepository, NewMediaFile,
-    NewMediaItem,
+    AppError, AudioTags, Clock, MediaFile, MediaItem, MediaKind, MediaRepository, MovieFilter,
+    MovieQuery, MovieRow, MovieSort, NewMediaFile, NewMediaItem, Page, SortOrder,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqlitePool};
@@ -101,6 +101,37 @@ pub(crate) fn item_from_row(row: &SqliteRow) -> Result<MediaItem, AppError> {
         added_at_ms: from_sql(row.try_get("added_at").map_err(db_error)?),
         updated_at_ms: from_sql(row.try_get("updated_at").map_err(db_error)?),
     })
+}
+
+/// One query per order: sqlx only takes literals, and the sort key cannot be a
+/// bound parameter. Ties fall back to title then id, so pages never overlap.
+macro_rules! movies_sql {
+    ($order:literal) => {
+        concat!(
+            "SELECT m.id, m.kind, m.title, m.sort_title, m.duration_ms, m.match_locked, \
+             m.match_confidence, m.favorite, m.watched, m.added_at, m.updated_at, mv.year, \
+             (SELECT a.hash FROM artwork a \
+              WHERE a.media_item_id = m.id AND a.kind = 'poster' LIMIT 1) AS poster \
+             FROM media_item m LEFT JOIN movie mv ON mv.media_item_id = m.id \
+             WHERE m.kind = 'movie' \
+             AND (?1 = 0 OR (m.match_locked = 0 AND m.match_confidence < ?2)) \
+             ORDER BY ",
+            $order,
+            ", m.sort_title ASC, m.id ASC LIMIT ?3 OFFSET ?4"
+        )
+    };
+}
+
+fn movies_select(query: &MovieQuery) -> &'static str {
+    match (query.sort, query.order) {
+        (MovieSort::Title, SortOrder::Asc) => movies_sql!("m.sort_title ASC"),
+        (MovieSort::Title, SortOrder::Desc) => movies_sql!("m.sort_title DESC"),
+        // Unknown years last, whichever the direction.
+        (MovieSort::Year, SortOrder::Asc) => movies_sql!("mv.year IS NULL, mv.year ASC"),
+        (MovieSort::Year, SortOrder::Desc) => movies_sql!("mv.year IS NULL, mv.year DESC"),
+        (MovieSort::Added, SortOrder::Asc) => movies_sql!("m.added_at ASC"),
+        (MovieSort::Added, SortOrder::Desc) => movies_sql!("m.added_at DESC"),
+    }
 }
 
 #[async_trait]
@@ -282,6 +313,51 @@ impl MediaRepository for SqliteMediaRepository {
         .as_ref()
         .map(item_from_row)
         .transpose()
+    }
+
+    async fn list_movies(
+        &self,
+        query: &MovieQuery,
+        review_threshold: f64,
+    ) -> Result<Page<MovieRow>, AppError> {
+        let only_review = i64::from(query.filter == MovieFilter::NeedsReview);
+        let rows = sqlx::query(movies_select(query))
+            .bind(only_review)
+            .bind(review_threshold)
+            .bind(i64::from(query.limit))
+            .bind(i64::from(query.offset))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_error)?;
+        // A separate count rather than a window function: an offset past the
+        // end returns no row to carry it.
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM media_item m WHERE m.kind = 'movie' \
+             AND (?1 = 0 OR (m.match_locked = 0 AND m.match_confidence < ?2))",
+        )
+        .bind(only_review)
+        .bind(review_threshold)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db_error)?;
+        let items = rows
+            .iter()
+            .map(|row| {
+                Ok(MovieRow {
+                    item: item_from_row(row)?,
+                    year: row
+                        .try_get::<Option<i64>, _>("year")
+                        .map_err(db_error)?
+                        .and_then(|y| i32::try_from(y).ok()),
+                    poster_artwork_id: row.try_get("poster").map_err(db_error)?,
+                })
+            })
+            .collect::<Result<_, AppError>>()?;
+        Ok(Page {
+            items,
+            total: from_sql(total),
+            offset: u64::from(query.offset),
+        })
     }
 
     async fn link_file(&self, file_id: &str, item_id: &str) -> Result<(), AppError> {
