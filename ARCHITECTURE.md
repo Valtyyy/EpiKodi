@@ -390,7 +390,8 @@ Le seuil « à vérifier » par défaut est `DEFAULT_REVIEW_THRESHOLD` (0,6). `R
 - Limitation par fournisseur (MusicBrainz : 1 requête/s et `User-Agent` identifiant, selon ses conditions), plus une reprise avec délai croissant.
 - Recherche, classement des candidats, puis application au-dessus du seuil de confiance. Sinon, les candidats sont conservés pour la **correction manuelle**, qui ne relance pas de requête.
 - Images redimensionnées dans `$XDG_DATA_HOME/open-mosaik/artwork/`, nommées par empreinte. On utilise le répertoire de données plutôt que le cache XDG, qui peut être purgé, car la médiathèque doit rester consultable hors ligne.
-- Servies à la télé par un schéma d'URI Tauri (`artwork://`), au téléphone par `GET /api/v1/artwork/{id}` authentifié.
+- Format : JPEG (qualité 85), dans une boîte par type d'image (affiche 500×750, fond 1280×720, vignette 400×400, pochette 600×600, photo 300×450), sans agrandissement. Le nom est le SHA-256 du fichier ; l'écriture passe par un fichier temporaire puis un renommage. Le répertoire est celui de la base SQLite (`app_data_dir`), sous-dossier `artwork/`.
+- Servies à la télé par un schéma d'URI Tauri (`artwork://localhost/<id>` sous Linux), au téléphone par `GET /api/v1/artwork/{id}` authentifié (route préparée dans `remote-api`, montée avec l'authentification des appareils, #79).
 - L'attribution TMDB et MusicBrainz figure dans un écran « À propos ».
 
 **Clé TMDB.** Saisie dans les paramètres et conservée dans le trousseau (§9). Sans clé, l'enrichissement films et séries est désactivé avec un message, et le reste du produit fonctionne. Dès qu'une clé valide est enregistrée, la file d'enrichissement reprend, sans redémarrage.

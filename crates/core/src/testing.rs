@@ -1,10 +1,12 @@
 //! In-memory fakes of ports, reusable by other crates' tests.
 
+mod artwork;
 pub mod contract;
 mod metadata;
 mod music_metadata;
 mod repositories;
 
+pub use artwork::MemoryArtworkStore;
 pub use metadata::MemoryMetadataProvider;
 pub use music_metadata::MemoryMusicMetadataProvider;
 pub use repositories::MemoryRepositories;

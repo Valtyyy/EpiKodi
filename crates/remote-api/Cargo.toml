@@ -7,3 +7,10 @@ publish = false
 
 [dependencies]
 om-core = { path = "../core" }
+axum.workspace = true
+
+[dev-dependencies]
+om-core = { path = "../core", features = ["testing"] }
+tower = { workspace = true, features = ["util"] }
+http-body-util.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }

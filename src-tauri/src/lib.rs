@@ -1,3 +1,4 @@
+mod artwork_scheme;
 mod bootstrap;
 mod commands;
 mod ui_bridge;
@@ -13,7 +14,7 @@ const MIN_WINDOW_HEIGHT: f64 = 540.0;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    artwork_scheme::register(tauri::Builder::default())
         .setup(|app| {
             // Services first, window after: the window only appears once every
             // service is available in state.
