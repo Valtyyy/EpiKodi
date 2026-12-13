@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MovieQuery, SettingsSnapshot, UiEvent } from "../index";
+import type { AlbumQuery, MovieQuery, SettingsSnapshot, UiEvent } from "../index";
 import { createFakeApiClient } from "./fake";
 
 const empty: SettingsSnapshot = { entries: [], secrets: [], warnings: [] };
@@ -148,5 +148,69 @@ describe("fake series browsing", () => {
     );
     const detail = await client.seriesDetail("s1");
     expect(detail.next_episode).toEqual({ season_id: "s1-2", media_item_id: "e3" });
+  });
+});
+
+describe("fake music listing", () => {
+  const t = (id: string, title: string, number: number | null, disc: number | null = 1) => ({
+    id,
+    title,
+    number,
+    disc: number === null ? null : disc,
+    duration_ms: null,
+    artist_name: null,
+  });
+  const dp = { id: "dp", name: "Daft Punk" };
+  const albums = [
+    { id: "b", title: "Homework", year: 1997, artist: dp, tracks: [t("h1", "Da Funk", 1)] },
+    {
+      id: "a",
+      title: "Discovery",
+      year: null,
+      cover: "c".repeat(64),
+      artist: dp,
+      tracks: [
+        t("z", "Zeta", null),
+        t("d2", "Bonus", 1, 2),
+        t("d1b", "Aerodynamic", 2),
+        t("d1a", "One More Time", 1),
+      ],
+    },
+    { id: "e", title: "Empty", year: 2000, artist: dp, tracks: [] },
+    { id: "v", title: "Hits", year: 2005, artist: null, tracks: [t("x", "Hit", 1)] },
+  ];
+  const client = () => createFakeApiClient(empty, [], [], [], [], albums);
+
+  it("counts what an artist has, takes the cover of the first album with one, skips empties", async () => {
+    const page = await client().listArtists({ order: "asc", limit: 10, offset: 0 });
+    expect(page.items).toEqual([
+      {
+        id: "dp",
+        name: "Daft Punk",
+        album_count: 2,
+        track_count: 5,
+        cover: "c".repeat(64),
+      },
+    ]);
+  });
+
+  it("filters by artist, puts unknown years last, and pages", async () => {
+    const api = client();
+    const base: AlbumQuery = { artist_id: null, sort: "year", order: "asc", limit: 10, offset: 0 };
+    const ids = async (q: Partial<AlbumQuery>) =>
+      (await api.listAlbums({ ...base, ...q })).items.map((a) => a.id);
+    expect(await ids({})).toEqual(["b", "v", "a"]);
+    expect(await ids({ order: "desc" })).toEqual(["v", "b", "a"]);
+    expect(await ids({ artist_id: "dp", sort: "title", order: "asc" })).toEqual(["a", "b"]);
+    const second = await api.listAlbums({ ...base, limit: 1, offset: 1 });
+    expect([second.total, second.items.map((a) => a.id)]).toEqual([3, ["v"]]);
+  });
+
+  it("orders tracks by disc and number, untagged last, and rejects unknown albums", async () => {
+    const api = client();
+    const detail = await api.albumDetail("a");
+    expect(detail.tracks.map((x) => x.id)).toEqual(["d1a", "d1b", "d2", "z"]);
+    expect(detail.album.track_count).toBe(4);
+    await expect(api.albumDetail("nope")).rejects.toMatchObject({ code: "not_found" });
   });
 });

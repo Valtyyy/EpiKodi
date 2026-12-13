@@ -14,10 +14,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::{
-    AppError, AppEvent, Attached, AudioTags, Clock, DEFAULT_REVIEW_THRESHOLD, EntryRef,
-    EpisodeView, EventBus, Guess, LibraryRepository, MAX_PAGE_SIZE, MediaFile, MediaRepository,
-    MovieQuery, MovieView, NewParent, NewWork, NewWorkKind, Page, Recognition, SeriesDetailView,
-    SeriesQuery, SeriesView, recognize, year_from_unix_ms,
+    AlbumDetailView, AlbumQuery, AlbumView, AppError, AppEvent, ArtistQuery, ArtistView, Attached,
+    AudioTags, Clock, DEFAULT_REVIEW_THRESHOLD, EntryRef, EpisodeView, EventBus, Guess,
+    LibraryRepository, MAX_PAGE_SIZE, MediaFile, MediaRepository, MovieQuery, MovieView, NewParent,
+    NewWork, NewWorkKind, Page, Recognition, SeriesDetailView, SeriesQuery, SeriesView, recognize,
+    year_from_unix_ms,
 };
 
 /// Works attached per transaction: bounds how long the write lock is held.
@@ -256,6 +257,33 @@ impl LibraryService {
             .media
             .list_episodes(season_id, DEFAULT_REVIEW_THRESHOLD)
             .await
+    }
+
+    /// One page of the artist grid. Database only, like [`Self::list_movies`].
+    pub async fn list_artists(&self, query: ArtistQuery) -> Result<Page<ArtistView>, AppError> {
+        let query = ArtistQuery {
+            limit: query.limit.clamp(1, MAX_PAGE_SIZE),
+            ..query
+        };
+        self.inner.media.list_artists(&query).await
+    }
+
+    /// One page of albums, those of one artist if `artist_id` is set.
+    pub async fn list_albums(&self, query: AlbumQuery) -> Result<Page<AlbumView>, AppError> {
+        let query = AlbumQuery {
+            limit: query.limit.clamp(1, MAX_PAGE_SIZE),
+            ..query
+        };
+        self.inner.media.list_albums(&query).await
+    }
+
+    /// An album and its tracks. `not_found` if the album does not exist.
+    pub async fn album_detail(&self, album_id: &str) -> Result<AlbumDetailView, AppError> {
+        self.inner
+            .media
+            .album_detail(album_id)
+            .await?
+            .ok_or_else(|| crate::repository::not_found("Album", album_id))
     }
 }
 

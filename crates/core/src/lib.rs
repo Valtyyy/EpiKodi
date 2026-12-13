@@ -35,9 +35,10 @@ pub use artwork::{
 };
 pub use audio_tags::{AudioTagReader, AudioTags, is_audio};
 pub use catalog::{
-    EpisodeResume, EpisodeView, MAX_PAGE_SIZE, MovieFilter, MovieQuery, MovieRow, MovieSort,
-    MovieView, NextEpisode, Page, SeasonView, SeriesDetailView, SeriesQuery, SeriesSort,
-    SeriesView, SortOrder,
+    AlbumDetailView, AlbumQuery, AlbumSort, AlbumView, ArtistQuery, ArtistView, EpisodeResume,
+    EpisodeView, MAX_PAGE_SIZE, MovieFilter, MovieQuery, MovieRow, MovieSort, MovieView,
+    NextEpisode, Page, SeasonView, SeriesDetailView, SeriesQuery, SeriesSort, SeriesView,
+    SortOrder, TrackView,
 };
 pub use clock::Clock;
 pub use credentials::{CredentialRef, CredentialStore, InvalidCredentialRef};

@@ -14,13 +14,16 @@ export interface CardProps extends Omit<ButtonProps, "children" | "title"> {
   badge?: string;
   /** Fill the width of its container (a grid cell) instead of the fixed 16rem. */
   fluid?: boolean;
+  /** Square image (an album cover) instead of a 2:3 poster. */
+  square?: boolean;
 }
 
 /**
  * A media tile. It is one button, so its accessible name is the visible text (title,
  * then subtitle, then badge) and the screen reader reads it in one go when focus lands on it.
  */
-export function Card({ title, subtitle, imageSrc, badge, fluid, ...rest }: CardProps) {
+export function Card({ title, subtitle, imageSrc, badge, fluid, square, ...rest }: CardProps) {
+  const ratio = square ? "aspect-square" : "aspect-2/3";
   return (
     <Button className={`${cardClass} ${fluid ? "w-full" : "w-64"}`} {...rest}>
       {/* Decorative: the title already names the media, alt text would be read twice. */}
@@ -31,10 +34,10 @@ export function Card({ title, subtitle, imageSrc, badge, fluid, ...rest }: CardP
           // A library has hundreds of tiles: only those near the viewport are fetched.
           loading="lazy"
           decoding="async"
-          className="aspect-2/3 w-full rounded-md object-cover"
+          className={`${ratio} w-full rounded-md object-cover`}
         />
       ) : (
-        <span aria-hidden="true" className="aspect-2/3 w-full rounded-md bg-surface" />
+        <span aria-hidden="true" className={`${ratio} w-full rounded-md bg-surface`} />
       )}
       <span className="text-tv-md">{title}</span>
       {/* Without this space the accessible name would read "Dune2021". */}

@@ -1,5 +1,10 @@
 import type {
+  AlbumDetailView,
+  AlbumQuery,
+  AlbumView,
   AppError,
+  ArtistQuery,
+  ArtistView,
   ConnectionTest,
   EpisodeView,
   InputAction,
@@ -18,6 +23,7 @@ import type {
   SourceDraft,
   SourceStatus,
   SourceView,
+  TrackView,
   UiEvent,
 } from "../index";
 import type { TvApiClient } from "./client";
@@ -205,6 +211,17 @@ export interface FakeSeries {
   seasons: FakeSeason[];
 }
 
+export interface FakeAlbum {
+  id: string;
+  title: string;
+  year: number | null;
+  cover?: string | null;
+  /** `null` for a compilation. */
+  artist: { id: string; name: string } | null;
+  /** In any order: the fake sorts them like the SQL (disc, number, untagged last by title). */
+  tracks: TrackView[];
+}
+
 const notFound = (what: string, id: string): AppError => ({
   code: "not_found",
   message: `${what} introuvable : ${id}`,
@@ -292,6 +309,82 @@ function pageOfSeries(all: readonly FakeSeries[], query: SeriesQuery): Page<Seri
   };
 }
 
+const textOrder = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+function albumCard(album: FakeAlbum): AlbumView {
+  return {
+    id: album.id,
+    title: album.title,
+    year: album.year,
+    cover: album.cover ?? null,
+    track_count: album.tracks.length,
+    artist_id: album.artist?.id ?? null,
+    artist_name: album.artist?.name ?? null,
+  };
+}
+
+/** Same order as `MediaRepository::album_detail`: numbered tracks by disc then number. */
+function orderedTracks(album: FakeAlbum): TrackView[] {
+  return structuredClone(album.tracks).sort(
+    (a, b) =>
+      Number(a.number === null) - Number(b.number === null) ||
+      (a.disc ?? 1) - (b.disc ?? 1) ||
+      (a.number ?? 0) - (b.number ?? 0) ||
+      textOrder(a.title.toLowerCase(), b.title.toLowerCase()) ||
+      textOrder(a.id, b.id),
+  );
+}
+
+function pageOf<T>(rows: T[], offset: number, limit: number): Page<T> {
+  const size = Math.min(Math.max(limit, 1), MAX_PAGE_SIZE);
+  return { items: rows.slice(offset, offset + size), total: rows.length, offset };
+}
+
+function pageOfArtists(all: readonly FakeAlbum[], query: ArtistQuery): Page<ArtistView> {
+  const dir = query.order === "asc" ? 1 : -1;
+  const byArtist = new Map<string, ArtistView>();
+  for (const album of [...all].sort((a, b) =>
+    textOrder(a.title.toLowerCase(), b.title.toLowerCase()),
+  )) {
+    if (!album.artist || album.tracks.length === 0) continue;
+    const card =
+      byArtist.get(album.artist.id) ??
+      ({
+        id: album.artist.id,
+        name: album.artist.name,
+        album_count: 0,
+        track_count: 0,
+        cover: null,
+      } satisfies ArtistView);
+    card.album_count += 1;
+    card.track_count += album.tracks.length;
+    // The first album by title that has a cover.
+    card.cover ??= album.cover ?? null;
+    byArtist.set(album.artist.id, card);
+  }
+  const rows = [...byArtist.values()].sort(
+    (a, b) => dir * textOrder(a.name.toLowerCase(), b.name.toLowerCase()) || textOrder(a.id, b.id),
+  );
+  return pageOf(rows, query.offset, query.limit);
+}
+
+function pageOfAlbums(all: readonly FakeAlbum[], query: AlbumQuery): Page<AlbumView> {
+  const dir = query.order === "asc" ? 1 : -1;
+  const rows = all
+    .filter((a) => a.tracks.length > 0)
+    .filter((a) => query.artist_id == null || a.artist?.id === query.artist_id)
+    .map(albumCard);
+  const title = (a: AlbumView) => a.title.toLowerCase();
+  rows.sort((a, b) => {
+    let primary = 0;
+    if (query.sort === "title") primary = dir * textOrder(title(a), title(b));
+    else if (a.year !== null && b.year !== null) primary = dir * (a.year - b.year);
+    else primary = Number(a.year === null) - Number(b.year === null);
+    return primary || textOrder(title(a), title(b)) || textOrder(a.id, b.id);
+  });
+  return pageOf(rows, query.offset, query.limit);
+}
+
 /**
  * In-memory TvApiClient (hence also an ApiClient) mimicking the Rust semantics (bounds,
  * env locks, write-only secrets) closely enough for component tests. Secret values are kept in a private
@@ -305,6 +398,8 @@ export function createFakeApiClient(
   movies: MovieView[] = [],
   /** In the order they entered the library (what the `added` sort follows). */
   shows: FakeSeries[] = [],
+  /** Albums with their tracks; the artists are the albums' artists. */
+  albums: FakeAlbum[] = [],
 ) {
   const snapshot: SettingsSnapshot = structuredClone(initial);
   const sourceHealth: SourceStatus[] = structuredClone(sources);
@@ -317,6 +412,10 @@ export function createFakeApiClient(
   const episodeRequests: string[] = [];
   let seriesError: AppError | null = null;
   let episodesError: AppError | null = null;
+  const albumList: FakeAlbum[] = structuredClone(albums);
+  const albumRequests: AlbumQuery[] = [];
+  const albumDetailRequests: string[] = [];
+  let musicError: AppError | null = null;
   const sourcePasswords = new Map<string, string>();
   let connectionTest: ConnectionTest = { status: "online", message: "Connexion réussie." };
   let nextSourceId = 1;
@@ -379,6 +478,12 @@ export function createFakeApiClient(
     _failEpisodes(error: AppError | null): void;
     /** Replaces what an episode's resume point and watched flag are, as playback would. */
     _setEpisodeState(episodeId: string, state: Pick<EpisodeView, "watched" | "resume">): void;
+    /** Queries received by `listAlbums`, oldest first. */
+    _albumRequests(): AlbumQuery[];
+    /** Album ids received by `albumDetail`, oldest first. */
+    _albumDetailRequests(): string[];
+    /** Makes the music queries reject with this error until called with `null`. */
+    _failMusic(error: AppError | null): void;
     /** Actions received by `sendInput`, oldest first. */
     _inputs(): InputAction[];
     /** Plays the backend's part: sends an event as `UiBridge` would (a `source_health`
@@ -516,6 +621,22 @@ export function createFakeApiClient(
       if (!season) throw notFound("Saison", seasonId);
       return structuredClone([...season.episodes].sort((a, b) => a.number - b.number));
     },
+    listArtists: async (query) => {
+      if (musicError) throw structuredClone(musicError);
+      return structuredClone(pageOfArtists(albumList, query));
+    },
+    listAlbums: async (query) => {
+      albumRequests.push({ ...query });
+      if (musicError) throw structuredClone(musicError);
+      return structuredClone(pageOfAlbums(albumList, query));
+    },
+    albumDetail: async (albumId) => {
+      albumDetailRequests.push(albumId);
+      if (musicError) throw structuredClone(musicError);
+      const album = albumList.find((a) => a.id === albumId);
+      if (!album) throw notFound("Album", albumId);
+      return { album: albumCard(album), tracks: orderedTracks(album) } satisfies AlbumDetailView;
+    },
     onUiEvent: (listener) => {
       uiListeners.add(listener);
       return () => uiListeners.delete(listener);
@@ -543,6 +664,11 @@ export function createFakeApiClient(
         .flatMap((s) => s.episodes)
         .find((e) => e.id === episodeId);
       if (episode) Object.assign(episode, structuredClone(state));
+    },
+    _albumRequests: () => albumRequests.map((q) => ({ ...q })),
+    _albumDetailRequests: () => [...albumDetailRequests],
+    _failMusic: (error) => {
+      musicError = error && structuredClone(error);
     },
     _inputs: () => [...inputs],
     _emitUiEvent: (event) => {

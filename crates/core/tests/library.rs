@@ -367,6 +367,37 @@ async fn series_service_clamps_pages_and_reports_unknown_ids() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn music_service_clamps_pages_and_reports_unknown_albums() {
+    let f = fixture().await;
+    let artists = f
+        .library
+        .list_artists(om_core::ArtistQuery {
+            order: Default::default(),
+            limit: u32::MAX,
+            offset: 0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(artists.total, 0);
+    let albums = f
+        .library
+        .list_albums(om_core::AlbumQuery {
+            artist_id: None,
+            sort: Default::default(),
+            order: Default::default(),
+            limit: 0,
+            offset: 0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(albums.total, 0);
+    assert_eq!(
+        f.library.album_detail("nope").await.unwrap_err().code,
+        "not_found"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_locked_work_is_never_touched_by_a_rescan() {
     let f = fixture().await;
     f.disk.put(ALIEN, b"alien", 1);

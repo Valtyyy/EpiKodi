@@ -1106,6 +1106,24 @@ mod tests {
         ) -> Result<Vec<crate::EpisodeView>, AppError> {
             self.0.list_episodes(season_id, review_threshold).await
         }
+        async fn list_artists(
+            &self,
+            query: &crate::ArtistQuery,
+        ) -> Result<crate::Page<crate::ArtistView>, AppError> {
+            self.0.list_artists(query).await
+        }
+        async fn list_albums(
+            &self,
+            query: &crate::AlbumQuery,
+        ) -> Result<crate::Page<crate::AlbumView>, AppError> {
+            self.0.list_albums(query).await
+        }
+        async fn album_detail(
+            &self,
+            album_id: &str,
+        ) -> Result<Option<crate::AlbumDetailView>, AppError> {
+            self.0.album_detail(album_id).await
+        }
         async fn link_file(&self, file_id: &str, item_id: &str) -> Result<(), AppError> {
             self.0.link_file(file_id, item_id).await
         }

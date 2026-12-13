@@ -11,6 +11,7 @@ import { useSettings } from "./api/settings";
 import { createTauriApiClient } from "./api/tauri";
 import { AnnouncerProvider, controlClass } from "./components";
 import { TvInput } from "./input/TvInput";
+import { MusicScreen } from "./music/MusicScreen";
 import { MoviesScreen } from "./movies/MoviesScreen";
 import { SeriesScreen } from "./series/SeriesScreen";
 import { SettingsScreen } from "./settings/SettingsScreen";
@@ -28,6 +29,7 @@ function needsWizard(snapshot: SettingsSnapshot): boolean {
 const TABS = [
   { id: "movies", label: "Films", Screen: MoviesScreen },
   { id: "series", label: "Séries", Screen: SeriesScreen },
+  { id: "music", label: "Musique", Screen: MusicScreen },
   { id: "sources", label: "Sources", Screen: SourcesScreen },
   { id: "settings", label: "Réglages", Screen: SettingsScreen },
 ] as const;

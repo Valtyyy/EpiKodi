@@ -10,15 +10,17 @@ use async_trait::async_trait;
 
 use super::MemorySettingsRepository;
 use super::library::{
-    Library, LibraryDb, Queue, movie_page, season_episodes, series_detail, series_page,
+    Library, LibraryDb, Queue, album_detail, album_page, artist_page, movie_page, season_episodes,
+    series_detail, series_page,
 };
 use crate::repository::{conflict, not_found};
 use crate::{
-    AppError, AudioTags, Clock, DeviceRepository, EpisodeView, ExtensionRecord,
-    ExtensionRepository, ExtensionStatus, MediaFile, MediaItem, MediaRepository, MovieQuery,
-    MovieRow, NewDevice, NewExtension, NewMediaFile, NewMediaItem, NewSource, Page, PairedDevice,
-    PlaybackProgress, ProgressRepository, Repositories, SeriesDetailView, SeriesQuery, SeriesView,
-    Source, SourceKind, SourceRepository, SourceUpdate,
+    AlbumDetailView, AlbumQuery, AlbumView, AppError, ArtistQuery, ArtistView, AudioTags, Clock,
+    DeviceRepository, EpisodeView, ExtensionRecord, ExtensionRepository, ExtensionStatus,
+    MediaFile, MediaItem, MediaRepository, MovieQuery, MovieRow, NewDevice, NewExtension,
+    NewMediaFile, NewMediaItem, NewSource, Page, PairedDevice, PlaybackProgress,
+    ProgressRepository, Repositories, SeriesDetailView, SeriesQuery, SeriesView, Source,
+    SourceKind, SourceRepository, SourceUpdate,
 };
 
 #[derive(Default, Clone)]
@@ -367,6 +369,18 @@ impl MediaRepository for Media {
     ) -> Result<Vec<EpisodeView>, AppError> {
         self.0
             .read(|db| season_episodes(db, season_id, review_threshold, &db.progress))
+    }
+
+    async fn list_artists(&self, query: &ArtistQuery) -> Result<Page<ArtistView>, AppError> {
+        Ok(self.0.read(|db| artist_page(db, query)))
+    }
+
+    async fn list_albums(&self, query: &AlbumQuery) -> Result<Page<AlbumView>, AppError> {
+        Ok(self.0.read(|db| album_page(db, query)))
+    }
+
+    async fn album_detail(&self, album_id: &str) -> Result<Option<AlbumDetailView>, AppError> {
+        Ok(self.0.read(|db| album_detail(db, album_id)))
     }
 
     async fn link_file(&self, file_id: &str, item_id: &str) -> Result<(), AppError> {

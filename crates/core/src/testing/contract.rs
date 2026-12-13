@@ -13,7 +13,12 @@ use std::sync::Arc;
 use serde_json::json;
 
 pub use catalog::{
+    album_detail_orders_tracks_and_puts_untagged_last,
+    album_pages_do_not_overlap_and_report_the_total,
+    albums_are_listed_with_counts_cover_and_artist,
+    albums_are_sorted_by_year_with_unknown_years_last, an_empty_library_has_no_music,
     an_empty_library_has_no_series, an_empty_library_lists_nothing,
+    artist_pages_do_not_overlap_and_report_the_total, artists_are_sorted_with_counts_and_a_cover,
     episodes_are_ordered_with_their_progress, movie_pages_do_not_overlap_and_report_the_total,
     movie_rows_carry_year_poster_and_flags, movies_are_filtered_by_review,
     movies_are_sorted_with_stable_ties, series_are_sorted_with_stable_ties,
@@ -72,6 +77,13 @@ macro_rules! repository_contract_tests {
             series_detail_lists_seasons_and_the_episode_to_resume,
             episodes_are_ordered_with_their_progress,
             an_empty_library_has_no_series,
+            artists_are_sorted_with_counts_and_a_cover,
+            artist_pages_do_not_overlap_and_report_the_total,
+            albums_are_listed_with_counts_cover_and_artist,
+            albums_are_sorted_by_year_with_unknown_years_last,
+            album_pages_do_not_overlap_and_report_the_total,
+            album_detail_orders_tracks_and_puts_untagged_last,
+            an_empty_library_has_no_music,
         );
     };
     (@cases $factory:path; $($case:ident),* $(,)?) => {

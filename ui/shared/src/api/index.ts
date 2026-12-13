@@ -2,4 +2,4 @@ export type { ApiClient, TvApiClient } from "./client";
 export { ApiProvider, TvApiProvider, createQueryClient, useApi, useTvApi } from "./context";
 export type { ApiProviderProps, TvApiProviderProps } from "./context";
 export { createFakeApiClient, sampleMovies } from "./fake";
-export type { FakeSeason, FakeSeries } from "./fake";
+export type { FakeAlbum, FakeSeason, FakeSeries } from "./fake";
