@@ -32,6 +32,13 @@ export type { MovieSort } from "./generated/MovieSort";
 export type { MovieView } from "./generated/MovieView";
 export type { Page } from "./generated/Page";
 export type { SortOrder } from "./generated/SortOrder";
+export type { AlbumDetailView } from "./generated/AlbumDetailView";
+export type { AlbumQuery } from "./generated/AlbumQuery";
+export type { AlbumSort } from "./generated/AlbumSort";
+export type { AlbumView } from "./generated/AlbumView";
+export type { ArtistQuery } from "./generated/ArtistQuery";
+export type { ArtistView } from "./generated/ArtistView";
+export type { TrackView } from "./generated/TrackView";
 export type { EpisodeResume } from "./generated/EpisodeResume";
 export type { EpisodeView } from "./generated/EpisodeView";
 export type { NextEpisode } from "./generated/NextEpisode";
@@ -78,6 +85,7 @@ export {
 export type {
   ApiClient,
   ApiProviderProps,
+  FakeAlbum,
   FakeSeason,
   FakeSeries,
   TvApiClient,

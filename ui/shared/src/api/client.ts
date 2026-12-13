@@ -1,4 +1,9 @@
 import type {
+  AlbumDetailView,
+  AlbumQuery,
+  AlbumView,
+  ArtistQuery,
+  ArtistView,
   ConnectionTest,
   EpisodeView,
   InputAction,
@@ -67,6 +72,12 @@ export interface TvApiClient extends ApiClient {
   seriesDetail(seriesId: string): Promise<SeriesDetailView>;
   /** The episodes of a season, with their resume point. Rejects with `not_found`. */
   listEpisodes(seasonId: string): Promise<EpisodeView[]>;
+  /** One page of the artist grid (album artists), database only (C6). */
+  listArtists(query: ArtistQuery): Promise<Page<ArtistView>>;
+  /** One page of albums, those of `query.artist_id` if set, database only (C6). */
+  listAlbums(query: AlbumQuery): Promise<Page<AlbumView>>;
+  /** An album and its ordered tracks. Rejects with `not_found` for an unknown id. */
+  albumDetail(albumId: string): Promise<AlbumDetailView>;
   /** Events pushed by the backend (`UiBridge`). Returns the unsubscribe function. */
   onUiEvent(listener: (event: UiEvent) => void): () => void;
 }

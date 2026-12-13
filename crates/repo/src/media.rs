@@ -5,10 +5,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use om_core::repository::{conflict, not_found};
 use om_core::{
-    AppError, AudioTags, Clock, EpisodeResume, EpisodeView, MediaFile, MediaItem, MediaKind,
-    MediaRepository, MovieFilter, MovieQuery, MovieRow, MovieSort, NewMediaFile, NewMediaItem,
-    NextEpisode, Page, SeasonView, SeriesDetailView, SeriesQuery, SeriesSort, SeriesView,
-    SortOrder,
+    AlbumDetailView, AlbumQuery, AlbumSort, AlbumView, AppError, ArtistQuery, ArtistView,
+    AudioTags, Clock, EpisodeResume, EpisodeView, MediaFile, MediaItem, MediaKind, MediaRepository,
+    MovieFilter, MovieQuery, MovieRow, MovieSort, NewMediaFile, NewMediaItem, NextEpisode, Page,
+    SeasonView, SeriesDetailView, SeriesQuery, SeriesSort, SeriesView, SortOrder, TrackView,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqlitePool};
@@ -165,6 +165,76 @@ fn series_select(query: &SeriesQuery) -> &'static str {
         (SeriesSort::Added, SortOrder::Asc) => series_sql!("added ASC"),
         (SeriesSort::Added, SortOrder::Desc) => series_sql!("added DESC"),
     }
+}
+
+/// Same trick as `movies_sql!`. Only albums with a track are listed; `?1` is
+/// an optional artist id.
+macro_rules! albums_sql {
+    ($order:literal) => {
+        concat!(
+            "SELECT al.id, al.title, al.year, al.artist_id, ar.name AS artist_name, \
+             (SELECT a.hash FROM artwork a \
+              WHERE a.album_id = al.id AND a.kind = 'cover' LIMIT 1) AS cover, \
+             COUNT(*) AS tracks \
+             FROM album al JOIN track t ON t.album_id = al.id \
+             LEFT JOIN artist ar ON ar.id = al.artist_id \
+             WHERE (?1 IS NULL OR al.artist_id = ?1) \
+             GROUP BY al.id ORDER BY ",
+            $order,
+            ", al.sort_title ASC, al.id ASC LIMIT ?2 OFFSET ?3"
+        )
+    };
+}
+
+/// A missing year sorts last in either direction.
+fn albums_select(query: &AlbumQuery) -> &'static str {
+    match (query.sort, query.order) {
+        (AlbumSort::Title, SortOrder::Asc) => albums_sql!("al.sort_title ASC"),
+        (AlbumSort::Title, SortOrder::Desc) => albums_sql!("al.sort_title DESC"),
+        (AlbumSort::Year, SortOrder::Asc) => albums_sql!("al.year IS NULL, al.year ASC"),
+        (AlbumSort::Year, SortOrder::Desc) => albums_sql!("al.year IS NULL, al.year DESC"),
+    }
+}
+
+/// The cover of an artist is the first album's by title that has one. Only
+/// listed albums (with a track) count, as for the album grid.
+macro_rules! artists_sql {
+    ($direction:literal) => {
+        concat!(
+            "SELECT ar.id, ar.name, COUNT(DISTINCT al.id) AS albums, COUNT(*) AS tracks, \
+             (SELECT a.hash FROM artwork a JOIN album al2 ON al2.id = a.album_id \
+              WHERE al2.artist_id = ar.id AND a.kind = 'cover' \
+              AND EXISTS (SELECT 1 FROM track t2 WHERE t2.album_id = al2.id) \
+              ORDER BY al2.sort_title, al2.id LIMIT 1) AS cover \
+             FROM artist ar JOIN album al ON al.artist_id = ar.id \
+             JOIN track t ON t.album_id = al.id \
+             GROUP BY ar.id ORDER BY ar.sort_name ",
+            $direction,
+            ", ar.id ASC LIMIT ?1 OFFSET ?2"
+        )
+    };
+}
+
+fn artists_select(query: &ArtistQuery) -> &'static str {
+    match query.order {
+        SortOrder::Asc => artists_sql!("ASC"),
+        SortOrder::Desc => artists_sql!("DESC"),
+    }
+}
+
+fn album_from_row(row: &SqliteRow) -> Result<AlbumView, AppError> {
+    Ok(AlbumView {
+        id: row.try_get("id").map_err(db_error)?,
+        title: row.try_get("title").map_err(db_error)?,
+        year: row
+            .try_get::<Option<i64>, _>("year")
+            .map_err(db_error)?
+            .and_then(|y| i32::try_from(y).ok()),
+        cover: row.try_get("cover").map_err(db_error)?,
+        track_count: count(row, "tracks")?,
+        artist_id: row.try_get("artist_id").map_err(db_error)?,
+        artist_name: row.try_get("artist_name").map_err(db_error)?,
+    })
 }
 
 fn count(row: &SqliteRow, column: &str) -> Result<u32, AppError> {
@@ -583,6 +653,118 @@ impl MediaRepository for SqliteMediaRepository {
             })
         })
         .collect()
+    }
+
+    async fn list_artists(&self, query: &ArtistQuery) -> Result<Page<ArtistView>, AppError> {
+        let rows = sqlx::query(artists_select(query))
+            .bind(i64::from(query.limit))
+            .bind(i64::from(query.offset))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_error)?;
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT al.artist_id) FROM album al JOIN track t ON t.album_id = al.id \
+             WHERE al.artist_id IS NOT NULL",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db_error)?;
+        let items = rows
+            .iter()
+            .map(|row| {
+                Ok(ArtistView {
+                    id: row.try_get("id").map_err(db_error)?,
+                    name: row.try_get("name").map_err(db_error)?,
+                    album_count: count(row, "albums")?,
+                    track_count: count(row, "tracks")?,
+                    cover: row.try_get("cover").map_err(db_error)?,
+                })
+            })
+            .collect::<Result<_, AppError>>()?;
+        Ok(Page {
+            items,
+            total: from_sql(total),
+            offset: u64::from(query.offset),
+        })
+    }
+
+    async fn list_albums(&self, query: &AlbumQuery) -> Result<Page<AlbumView>, AppError> {
+        let rows = sqlx::query(albums_select(query))
+            .bind(query.artist_id.as_deref())
+            .bind(i64::from(query.limit))
+            .bind(i64::from(query.offset))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_error)?;
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT al.id) FROM album al JOIN track t ON t.album_id = al.id \
+             WHERE (?1 IS NULL OR al.artist_id = ?1)",
+        )
+        .bind(query.artist_id.as_deref())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db_error)?;
+        Ok(Page {
+            items: rows
+                .iter()
+                .map(album_from_row)
+                .collect::<Result<_, AppError>>()?,
+            total: from_sql(total),
+            offset: u64::from(query.offset),
+        })
+    }
+
+    async fn album_detail(&self, album_id: &str) -> Result<Option<AlbumDetailView>, AppError> {
+        let Some(album) = sqlx::query(
+            "SELECT al.id, al.title, al.year, al.artist_id, ar.name AS artist_name, \
+             (SELECT a.hash FROM artwork a \
+              WHERE a.album_id = al.id AND a.kind = 'cover' LIMIT 1) AS cover, \
+             (SELECT COUNT(*) FROM track t WHERE t.album_id = al.id) AS tracks \
+             FROM album al LEFT JOIN artist ar ON ar.id = al.artist_id WHERE al.id = ?1",
+        )
+        .bind(album_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?
+        else {
+            return Ok(None);
+        };
+        // Numbered tracks by disc then number; the others after, by title.
+        let tracks = sqlx::query(
+            "SELECT m.id, m.title, m.duration_ms, t.disc, t.number, ta.name AS artist_name \
+             FROM track t JOIN media_item m ON m.id = t.media_item_id \
+             LEFT JOIN artist ta ON ta.id = t.artist_id WHERE t.album_id = ?1 \
+             ORDER BY t.number IS NULL, COALESCE(t.disc, 1), t.number, m.sort_title, m.id",
+        )
+        .bind(album_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?
+        .iter()
+        .map(|row| {
+            let number = |column: &str| -> Result<Option<u32>, AppError> {
+                Ok(row
+                    .try_get::<Option<i64>, _>(column)
+                    .map_err(db_error)?
+                    .and_then(|n| u32::try_from(n).ok()))
+            };
+            Ok(TrackView {
+                id: row.try_get("id").map_err(db_error)?,
+                disc: number("disc")?,
+                number: number("number")?,
+                title: row.try_get("title").map_err(db_error)?,
+                duration_ms: row
+                    .try_get::<Option<i64>, _>("duration_ms")
+                    .map_err(db_error)?
+                    .map(from_sql),
+                artist_name: row.try_get("artist_name").map_err(db_error)?,
+            })
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+        Ok(Some(AlbumDetailView {
+            album: album_from_row(&album)?,
+            tracks,
+        }))
     }
 
     async fn link_file(&self, file_id: &str, item_id: &str) -> Result<(), AppError> {

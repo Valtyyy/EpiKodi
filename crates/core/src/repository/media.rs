@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 
 use crate::{
-    AppError, AudioTags, EpisodeView, MovieQuery, MovieRow, Page, SeriesDetailView, SeriesQuery,
-    SeriesView,
+    AlbumDetailView, AlbumQuery, AlbumView, AppError, ArtistQuery, ArtistView, AudioTags,
+    EpisodeView, MovieQuery, MovieRow, Page, SeriesDetailView, SeriesQuery, SeriesView,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,4 +146,14 @@ pub trait MediaRepository: Send + Sync {
         season_id: &str,
         review_threshold: f64,
     ) -> Result<Vec<EpisodeView>, AppError>;
+
+    /// One page of album artists that still have a track, by name.
+    async fn list_artists(&self, query: &ArtistQuery) -> Result<Page<ArtistView>, AppError>;
+
+    /// One page of albums that still have a track, optionally those of one
+    /// artist.
+    async fn list_albums(&self, query: &AlbumQuery) -> Result<Page<AlbumView>, AppError>;
+
+    /// An album with its tracks. `None` if the album does not exist.
+    async fn album_detail(&self, album_id: &str) -> Result<Option<AlbumDetailView>, AppError>;
 }

@@ -1,5 +1,6 @@
 //! Contract of the read queries of the library (`MediaRepository::list_movies`,
-//! `list_series`, `series_detail`, `list_episodes`).
+//! `list_series`, `series_detail`, `list_episodes`, `list_artists`, `list_albums`,
+//! `album_detail`).
 
 use std::sync::Arc;
 
@@ -8,9 +9,9 @@ use super::{assert_code, setup};
 use crate::repository::NOT_FOUND;
 use crate::testing::ManualClock;
 use crate::{
-    ArtworkKind, DEFAULT_REVIEW_THRESHOLD, EpisodeMetadata, MovieFilter, MovieMetadata, MovieQuery,
-    MovieSort, NewWork, NewWorkKind, Repositories, SeriesMetadata, SeriesQuery, SeriesSort,
-    SortOrder,
+    AlbumMetadata, AlbumQuery, AlbumSort, ArtistQuery, ArtworkKind, DEFAULT_REVIEW_THRESHOLD,
+    EpisodeMetadata, MovieFilter, MovieMetadata, MovieQuery, MovieSort, NewWork, NewWorkKind,
+    Repositories, SeriesMetadata, SeriesQuery, SeriesSort, SortOrder,
 };
 
 fn query(sort: MovieSort, order: SortOrder, filter: MovieFilter) -> MovieQuery {
@@ -809,4 +810,507 @@ where
     assert!(page.items.is_empty());
     assert_eq!(page.total, 0);
     assert_eq!(repos.media.series_detail("series").await.unwrap(), None);
+}
+
+/// A track of `track_work`, retagged: disc and number (`None` for an untagged
+/// one), duration, and the album artist (`None` makes a compilation, whose
+/// tracks keep their own artist).
+fn tagged(
+    mut work: NewWork,
+    disc: Option<u32>,
+    number: Option<u32>,
+    duration_ms: Option<u64>,
+    compilation: bool,
+) -> NewWork {
+    if let NewWorkKind::Track {
+        album_artist,
+        album,
+        disc: d,
+        number: n,
+        ..
+    } = &mut work.kind
+    {
+        *d = disc;
+        *n = number;
+        if compilation {
+            *album_artist = None;
+            // The key of an album carries its album artist's.
+            if let Some(album) = album {
+                album.key = crate::library::keys::album(None, &album.name);
+            }
+        }
+    }
+    work.duration_ms = duration_ms;
+    // Tags that say little make a work of their own, never merged with another.
+    work.key = crate::library::keys::file("track", &work.file_id);
+    work
+}
+
+/// Tracks of three artists and a compilation.
+///
+/// | file | artist    | album       | disc | no   | title                 | duration |
+/// |------|-----------|-------------|------|------|-----------------------|----------|
+/// | f1   | Daft Punk | Discovery   | 1    | 2    | Aerodynamic           | 200 s    |
+/// | f2   | Daft Punk | Discovery   | 1    | 1    | One More Time         | none     |
+/// | f3   | Daft Punk | Discovery   | 2    | 1    | Bonus                 | 200 s    |
+/// | f4   | Daft Punk | Discovery   | none | none | Zeta                  | 200 s    |
+/// | f5   | Daft Punk | Discovery   | none | none | Alpha                 | 200 s    |
+/// | f6   | Daft Punk | Homework    | 1    | 1    | Revolution 909        | 200 s    |
+/// | f7   | Air       | Moon Safari | 1    | 1    | La femme d'argent     | 200 s    |
+/// | f8   | Air       | Now Hits    | 1    | 1    | Kelly Watch the Stars | 200 s    |
+/// | f9   | Daft Punk | Now Hits    | 1    | 2    | Da Funk               | 200 s    |
+///
+/// « Now Hits » has no album artist. A movie and a track outside any album
+/// must never show up. An album is `album-<first file>`.
+async fn music<F, Fut>(make: F) -> Repositories
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, _) = setup(make).await;
+    with_files(
+        &repos,
+        &[
+            ("f1", "Daft Punk/Discovery/02.flac"),
+            ("f2", "Daft Punk/Discovery/01.flac"),
+            ("f3", "Daft Punk/Discovery/d2-01.flac"),
+            ("f4", "Daft Punk/Discovery/zeta.flac"),
+            ("f5", "Daft Punk/Discovery/alpha.flac"),
+            ("f6", "Daft Punk/Homework/01.flac"),
+            ("f7", "Air/Moon Safari/01.flac"),
+            ("f8", "Hits/01.flac"),
+            ("f9", "Hits/02.flac"),
+            ("f10", "Singles/loose.flac"),
+            ("f11", "Films/Alien (1979).mkv"),
+        ],
+    )
+    .await;
+    let dp = "Daft Punk";
+    let works = [
+        tagged(
+            track_work("f1", dp, "Discovery", 2, "Aerodynamic"),
+            Some(1),
+            Some(2),
+            Some(200_000),
+            false,
+        ),
+        tagged(
+            track_work("f2", dp, "Discovery", 1, "One More Time"),
+            Some(1),
+            Some(1),
+            None,
+            false,
+        ),
+        tagged(
+            track_work("f3", dp, "Discovery", 1, "Bonus"),
+            Some(2),
+            Some(1),
+            Some(200_000),
+            false,
+        ),
+        tagged(
+            track_work("f4", dp, "Discovery", 1, "Zeta"),
+            None,
+            None,
+            Some(200_000),
+            false,
+        ),
+        tagged(
+            track_work("f5", dp, "Discovery", 1, "Alpha"),
+            None,
+            None,
+            Some(200_000),
+            false,
+        ),
+        tagged(
+            track_work("f6", dp, "Homework", 1, "Revolution 909"),
+            Some(1),
+            Some(1),
+            Some(200_000),
+            false,
+        ),
+        tagged(
+            track_work("f7", "Air", "Moon Safari", 1, "La femme d'argent"),
+            Some(1),
+            Some(1),
+            Some(200_000),
+            false,
+        ),
+        tagged(
+            track_work("f8", "Air", "Now Hits", 1, "Kelly Watch the Stars"),
+            Some(1),
+            Some(1),
+            Some(200_000),
+            true,
+        ),
+        tagged(
+            track_work("f9", dp, "Now Hits", 2, "Da Funk"),
+            Some(1),
+            Some(2),
+            Some(200_000),
+            true,
+        ),
+    ];
+    repos.library.attach_works(&works).await.unwrap();
+    let mut loose = tagged(
+        track_work("f10", "Nobody", "Nothing", 1, "Loose"),
+        None,
+        None,
+        None,
+        false,
+    );
+    if let NewWorkKind::Track { album, .. } = &mut loose.kind {
+        *album = None;
+    }
+    repos
+        .library
+        .attach_works(&[loose, movie_work("f11", "m1", "Alien", 1979)])
+        .await
+        .unwrap();
+    repos
+}
+
+fn artist_query(order: SortOrder) -> ArtistQuery {
+    ArtistQuery {
+        order,
+        limit: 100,
+        offset: 0,
+    }
+}
+
+fn album_query(artist_id: Option<&str>, sort: AlbumSort, order: SortOrder) -> AlbumQuery {
+    AlbumQuery {
+        artist_id: artist_id.map(str::to_owned),
+        sort,
+        order,
+        limit: 100,
+        offset: 0,
+    }
+}
+
+async fn album_titles(repos: &Repositories, query: &AlbumQuery) -> Vec<String> {
+    repos
+        .media
+        .list_albums(query)
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|a| a.title)
+        .collect()
+}
+
+async fn artist_id(repos: &Repositories, name: &str) -> String {
+    repos
+        .media
+        .list_artists(&artist_query(SortOrder::Asc))
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|a| a.name == name)
+        .unwrap()
+        .id
+}
+
+fn album_meta(mbid: &str, year: Option<i32>, cover: Option<char>) -> AlbumMetadata {
+    AlbumMetadata {
+        musicbrainz_id: mbid.into(),
+        year,
+        artist_musicbrainz_id: None,
+        artwork: cover
+            .map(|c| vec![image(ArtworkKind::Cover, c)])
+            .unwrap_or_default(),
+    }
+}
+
+pub async fn artists_are_sorted_with_counts_and_a_cover<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let repos = music(make).await;
+    let page = repos
+        .media
+        .list_artists(&artist_query(SortOrder::Asc))
+        .await
+        .unwrap();
+    // Only album artists: the compilation's tracks do not count for Air, and
+    // the loose track's artist is not listed.
+    let summary: Vec<_> = page
+        .items
+        .iter()
+        .map(|a| {
+            (
+                a.name.as_str(),
+                a.album_count,
+                a.track_count,
+                a.cover.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [("Air", 1, 1, None), ("Daft Punk", 2, 6, None)],
+        "{page:?}"
+    );
+    assert_eq!(page.total, 2);
+    let desc = repos
+        .media
+        .list_artists(&artist_query(SortOrder::Desc))
+        .await
+        .unwrap();
+    assert_eq!(
+        desc.items
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Daft Punk", "Air"]
+    );
+
+    // Homework has the only cover, then Discovery gets one and comes first by title.
+    repos
+        .library
+        .apply_album("item-f6", album_meta("hw", Some(1997), Some('a')))
+        .await
+        .unwrap();
+    let cover = |repos: &Repositories| {
+        let repos = repos.media.clone();
+        async move {
+            repos
+                .list_artists(&artist_query(SortOrder::Asc))
+                .await
+                .unwrap()
+                .items
+                .into_iter()
+                .find(|a| a.name == "Daft Punk")
+                .unwrap()
+                .cover
+        }
+    };
+    assert_eq!(
+        cover(&repos).await.as_deref(),
+        Some("a".repeat(64).as_str())
+    );
+    repos
+        .library
+        .apply_album("item-f1", album_meta("disc", Some(2001), Some('b')))
+        .await
+        .unwrap();
+    assert_eq!(
+        cover(&repos).await.as_deref(),
+        Some("b".repeat(64).as_str())
+    );
+}
+
+pub async fn artist_pages_do_not_overlap_and_report_the_total<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let repos = music(make).await;
+    let mut seen = Vec::new();
+    for offset in 0..3 {
+        let page = repos
+            .media
+            .list_artists(&ArtistQuery {
+                order: SortOrder::Asc,
+                limit: 1,
+                offset,
+            })
+            .await
+            .unwrap();
+        assert_eq!((page.total, page.offset), (2, u64::from(offset)));
+        seen.extend(page.items.into_iter().map(|a| a.name));
+    }
+    assert_eq!(seen, ["Air", "Daft Punk"]);
+}
+
+pub async fn albums_are_listed_with_counts_cover_and_artist<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let repos = music(make).await;
+    repos
+        .library
+        .apply_album("item-f1", album_meta("disc", Some(2001), Some('b')))
+        .await
+        .unwrap();
+    let dp = artist_id(&repos, "Daft Punk").await;
+
+    let page = repos
+        .media
+        .list_albums(&album_query(None, AlbumSort::Title, SortOrder::Asc))
+        .await
+        .unwrap();
+    assert_eq!(page.total, 4);
+    let summary: Vec<_> = page
+        .items
+        .iter()
+        .map(|a| (a.title.as_str(), a.track_count, a.artist_name.as_deref()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("Discovery", 5, Some("Daft Punk")),
+            ("Homework", 1, Some("Daft Punk")),
+            ("Moon Safari", 1, Some("Air")),
+            // A compilation has no artist.
+            ("Now Hits", 2, None),
+        ]
+    );
+    let discovery = &page.items[0];
+    assert_eq!(discovery.year, Some(2001));
+    assert_eq!(discovery.cover.as_deref(), Some("b".repeat(64).as_str()));
+    assert_eq!(discovery.artist_id.as_deref(), Some(dp.as_str()));
+    assert_eq!(
+        (page.items[1].year, page.items[1].cover.as_deref()),
+        (None, None)
+    );
+    assert_eq!(page.items[3].artist_id, None);
+
+    assert_eq!(
+        album_titles(
+            &repos,
+            &album_query(None, AlbumSort::Title, SortOrder::Desc)
+        )
+        .await,
+        ["Now Hits", "Moon Safari", "Homework", "Discovery"]
+    );
+    // One artist's albums only.
+    assert_eq!(
+        album_titles(
+            &repos,
+            &album_query(Some(&dp), AlbumSort::Title, SortOrder::Asc)
+        )
+        .await,
+        ["Discovery", "Homework"]
+    );
+    let none = repos
+        .media
+        .list_albums(&album_query(Some("nope"), AlbumSort::Title, SortOrder::Asc))
+        .await
+        .unwrap();
+    assert_eq!((none.items.len(), none.total), (0, 0));
+}
+
+pub async fn albums_are_sorted_by_year_with_unknown_years_last<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let repos = music(make).await;
+    repos
+        .library
+        .apply_album("item-f1", album_meta("disc", Some(2001), None))
+        .await
+        .unwrap();
+    repos
+        .library
+        .apply_album("item-f6", album_meta("hw", Some(1997), None))
+        .await
+        .unwrap();
+    // Moon Safari and Now Hits have no year: last, by title, in either order.
+    assert_eq!(
+        album_titles(&repos, &album_query(None, AlbumSort::Year, SortOrder::Asc)).await,
+        ["Homework", "Discovery", "Moon Safari", "Now Hits"]
+    );
+    assert_eq!(
+        album_titles(&repos, &album_query(None, AlbumSort::Year, SortOrder::Desc)).await,
+        ["Discovery", "Homework", "Moon Safari", "Now Hits"]
+    );
+}
+
+pub async fn album_pages_do_not_overlap_and_report_the_total<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let repos = music(make).await;
+    let mut seen = Vec::new();
+    for offset in [0, 3] {
+        let page = repos
+            .media
+            .list_albums(&AlbumQuery {
+                limit: 3,
+                offset,
+                ..album_query(None, AlbumSort::Title, SortOrder::Asc)
+            })
+            .await
+            .unwrap();
+        assert_eq!((page.total, page.offset), (4, u64::from(offset)));
+        seen.extend(page.items.into_iter().map(|a| a.title));
+    }
+    assert_eq!(seen, ["Discovery", "Homework", "Moon Safari", "Now Hits"]);
+}
+
+pub async fn album_detail_orders_tracks_and_puts_untagged_last<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let repos = music(make).await;
+    let detail = repos.media.album_detail("album-f1").await.unwrap().unwrap();
+    assert_eq!(detail.album.title, "Discovery");
+    assert_eq!(detail.album.track_count, 5);
+    assert_eq!(detail.album.artist_name.as_deref(), Some("Daft Punk"));
+    let tracks: Vec<_> = detail
+        .tracks
+        .iter()
+        .map(|t| {
+            (
+                t.id.as_str(),
+                t.disc,
+                t.number,
+                t.title.as_str(),
+                t.duration_ms,
+            )
+        })
+        .collect();
+    // By disc then number; untagged tracks after, by title.
+    assert_eq!(
+        tracks,
+        [
+            ("item-f2", Some(1), Some(1), "One More Time", None),
+            ("item-f1", Some(1), Some(2), "Aerodynamic", Some(200_000)),
+            ("item-f3", Some(2), Some(1), "Bonus", Some(200_000)),
+            ("item-f5", None, None, "Alpha", Some(200_000)),
+            ("item-f4", None, None, "Zeta", Some(200_000)),
+        ]
+    );
+    assert_eq!(detail.tracks[0].artist_name.as_deref(), Some("Daft Punk"));
+
+    // A compilation keeps each track's own artist.
+    let hits = repos.media.album_detail("album-f8").await.unwrap().unwrap();
+    assert_eq!(hits.album.artist_id, None);
+    let artists: Vec<_> = hits
+        .tracks
+        .iter()
+        .map(|t| t.artist_name.as_deref())
+        .collect();
+    assert_eq!(artists, [Some("Air"), Some("Daft Punk")]);
+
+    assert_eq!(repos.media.album_detail("nope").await.unwrap(), None);
+}
+
+pub async fn an_empty_library_has_no_music<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, _) = setup(make).await;
+    let artists = repos
+        .media
+        .list_artists(&artist_query(SortOrder::Asc))
+        .await
+        .unwrap();
+    assert_eq!((artists.items.len(), artists.total), (0, 0));
+    let albums = repos
+        .media
+        .list_albums(&album_query(None, AlbumSort::Title, SortOrder::Asc))
+        .await
+        .unwrap();
+    assert_eq!((albums.items.len(), albums.total), (0, 0));
+    assert_eq!(repos.media.album_detail("album").await.unwrap(), None);
 }

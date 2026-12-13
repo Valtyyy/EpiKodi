@@ -40,6 +40,9 @@ export function createTauriApiClient(): TvApiClient {
     listSeries: (query) => call("list_series", { query }),
     seriesDetail: (seriesId) => call("series_detail", { seriesId }),
     listEpisodes: (seasonId) => call("list_episodes", { seasonId }),
+    listArtists: (query) => call("list_artists", { query }),
+    listAlbums: (query) => call("list_albums", { query }),
+    albumDetail: (albumId) => call("album_detail", { albumId }),
     onUiEvent: (listener) => {
       // Rejects outside Tauri (`pnpm dev` in a browser): no backend, so no events.
       const unlisten = listen<UiEvent>(UI_EVENT, (e) => listener(e.payload)).catch(() => undefined);

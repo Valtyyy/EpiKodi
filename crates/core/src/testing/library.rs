@@ -10,12 +10,14 @@ use async_trait::async_trait;
 use super::repositories::{Db, Shared};
 use crate::repository::{conflict, not_found};
 use crate::{
-    AlbumMetadata, AlbumRow, AppError, ArtistRow, ArtworkKind, ArtworkOwner, ArtworkRow, Attached,
+    AlbumDetailView, AlbumMetadata, AlbumQuery, AlbumRow, AlbumSort, AlbumView, AppError,
+    ArtistQuery, ArtistRow, ArtistView, ArtworkKind, ArtworkOwner, ArtworkRow, Attached,
     EnrichmentJob, EnrichmentRepository, EpisodeMetadata, EpisodeResume, EpisodeView, JobOutcome,
     JobStatus, LibraryRepository, MatchCandidate, MediaItem, MediaKind, MovieMetadata, MovieQuery,
     MovieRow, MovieSort, NewArtwork, NewCandidate, NewCredit, NewParent, NewWork, NewWorkKind,
     NextEpisode, PARKED_AT_MS, Page, Provider, SeasonRow, SeasonView, SeriesDetailView,
-    SeriesMetadata, SeriesQuery, SeriesRow, SeriesSort, SeriesView, SortOrder, Work, WorkKind,
+    SeriesMetadata, SeriesQuery, SeriesRow, SeriesSort, SeriesView, SortOrder, TrackView, Work,
+    WorkKind,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -642,6 +644,177 @@ pub(super) fn season_episodes(
             .then_with(|| a.id.cmp(&b.id))
     });
     Ok(rows)
+}
+
+/// Tracks of an album that still have their work, with the sort key of the SQL.
+fn album_tracks<'a>(db: &'a Db, album_id: &str) -> Vec<(&'a str, &'a Track)> {
+    db.library
+        .tracks
+        .iter()
+        .filter(|(item_id, t)| {
+            t.album_id.as_deref() == Some(album_id) && db.items.contains_key(*item_id)
+        })
+        .map(|(item_id, t)| (item_id.as_str(), t))
+        .collect()
+}
+
+fn album_view(db: &Db, id: &str, album: &Album, track_count: usize) -> AlbumView {
+    let artist = db.library.artist(album.artist_id.as_ref());
+    AlbumView {
+        id: id.to_owned(),
+        title: album.title.clone(),
+        year: album.year,
+        cover: artwork_id(db, ArtworkOwner::Album(id.to_owned()), ArtworkKind::Cover),
+        track_count: track_count as u32,
+        artist_id: artist.as_ref().map(|a| a.id.clone()),
+        artist_name: artist.map(|a| a.name),
+    }
+}
+
+fn paginate<T>(rows: Vec<T>, offset: u32, limit: u32) -> Page<T> {
+    let total = rows.len() as u64;
+    Page {
+        items: rows
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .collect(),
+        total,
+        offset: u64::from(offset),
+    }
+}
+
+/// `MediaRepository::list_artists`.
+pub(super) fn artist_page(db: &Db, query: &ArtistQuery) -> Page<ArtistView> {
+    let mut rows: Vec<(ArtistView, String)> = db
+        .library
+        .artists
+        .values()
+        .filter_map(|artist| {
+            let albums: Vec<(&String, &Album, usize)> = db
+                .library
+                .albums
+                .iter()
+                .filter(|(_, a)| a.artist_id.as_deref() == Some(artist.id.as_str()))
+                .map(|(id, a)| (id, a, album_tracks(db, id).len()))
+                .filter(|(_, _, n)| *n > 0)
+                .collect();
+            if albums.is_empty() {
+                return None;
+            }
+            // First album by title that has a cover, as the SQL.
+            let mut by_title: Vec<_> = albums.iter().collect();
+            by_title.sort_by(|a, b| {
+                crate::library::sort_title(&a.1.title)
+                    .cmp(&crate::library::sort_title(&b.1.title))
+                    .then(a.0.cmp(b.0))
+            });
+            let cover = by_title.iter().find_map(|(id, _, _)| {
+                artwork_id(db, ArtworkOwner::Album((*id).clone()), ArtworkKind::Cover)
+            });
+            let view = ArtistView {
+                id: artist.id.clone(),
+                name: artist.name.clone(),
+                album_count: albums.len() as u32,
+                track_count: albums.iter().map(|(_, _, n)| *n as u32).sum(),
+                cover,
+            };
+            Some((view, crate::library::sort_title(&artist.name)))
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        let primary = match query.order {
+            SortOrder::Asc => a.1.cmp(&b.1),
+            SortOrder::Desc => b.1.cmp(&a.1),
+        };
+        primary.then_with(|| a.0.id.cmp(&b.0.id))
+    });
+    paginate(
+        rows.into_iter().map(|(v, _)| v).collect(),
+        query.offset,
+        query.limit,
+    )
+}
+
+/// `MediaRepository::list_albums`.
+pub(super) fn album_page(db: &Db, query: &AlbumQuery) -> Page<AlbumView> {
+    let mut rows: Vec<(AlbumView, String)> = db
+        .library
+        .albums
+        .iter()
+        .filter(|(_, a)| {
+            query
+                .artist_id
+                .as_ref()
+                .is_none_or(|id| a.artist_id.as_ref() == Some(id))
+        })
+        .filter_map(|(id, album)| {
+            let n = album_tracks(db, id).len();
+            (n > 0).then(|| {
+                (
+                    album_view(db, id, album, n),
+                    crate::library::sort_title(&album.title),
+                )
+            })
+        })
+        .collect();
+    let directed = |ord: Ordering| match query.order {
+        SortOrder::Asc => ord,
+        SortOrder::Desc => ord.reverse(),
+    };
+    rows.sort_by(|a, b| {
+        let primary = match query.sort {
+            AlbumSort::Title => directed(a.1.cmp(&b.1)),
+            AlbumSort::Year => match (a.0.year, b.0.year) {
+                (Some(x), Some(y)) => directed(x.cmp(&y)),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            },
+        };
+        primary
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.0.id.cmp(&b.0.id))
+    });
+    paginate(
+        rows.into_iter().map(|(v, _)| v).collect(),
+        query.offset,
+        query.limit,
+    )
+}
+
+/// `MediaRepository::album_detail`.
+pub(super) fn album_detail(db: &Db, album_id: &str) -> Option<AlbumDetailView> {
+    let album = db.library.albums.get(album_id)?;
+    let mut tracks = album_tracks(db, album_id);
+    // Numbered tracks by disc then number; the others after, by title.
+    tracks.sort_by(|a, b| {
+        let key = |(id, t): &(&str, &Track)| {
+            (
+                t.number.is_none(),
+                t.disc.unwrap_or(1),
+                t.number,
+                db.items[*id].sort_title.clone(),
+                id.to_string(),
+            )
+        };
+        key(a).cmp(&key(b))
+    });
+    let views = tracks
+        .iter()
+        .map(|(id, t)| TrackView {
+            id: (*id).to_owned(),
+            disc: t.disc,
+            number: t.number,
+            title: db.items[*id].title.clone(),
+            duration_ms: db.items[*id].duration_ms,
+            artist_name: db.library.artist(t.artist_id.as_ref()).map(|a| a.name),
+        })
+        .collect();
+    Some(AlbumDetailView {
+        album: album_view(db, album_id, album, tracks.len()),
+        tracks: views,
+    })
 }
 
 fn work_of(db: &Db, item_id: &str) -> Option<Work> {
