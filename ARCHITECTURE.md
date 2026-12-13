@@ -1067,7 +1067,9 @@ flowchart LR
     Merge --> Package[".deb + AppImage<br/>en artefacts"]
 ```
 
-La branche `main` est protégée et ces vérifications sont requises. Les pipelines construisent `ui/remote` avant la compilation Rust, car `rust-embed` l'embarque. Un hook pre-commit lance le formatage et le lint, et les messages de commit suivent Conventional Commits.
+La branche `main` est protégée et ces vérifications sont requises. Le job `Package (.deb)` n'est pas requis : il construit le paquet en release, l'installe dans un conteneur `ubuntu:24.04` vierge (`apt install` doit résoudre `libmpv2` et WebKitGTK), vérifie `ldd` et lance l'application sous Xvfb, puis publie le `.deb` en artefact. L'AppImage reste à faire.
+
+Les pipelines construisent `ui/remote` avant la compilation Rust, car `rust-embed` l'embarque. Un hook pre-commit lance le formatage et le lint, et les messages de commit suivent Conventional Commits.
 
 ## 14. Trajectoire par jalon
 

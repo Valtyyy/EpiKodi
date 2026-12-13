@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -197,3 +198,58 @@ jobs:
       - name: Samba logs
         if: failure()
         run: docker compose -f "$SAMBA_DIR/compose.yml" logs
+
+  # Not a required check (docs/branch-protection.md). It runs on every PR so a
+  # packaging regression (bundle config, missing runtime dependency) is caught
+  # before merge, on `main` because that is where the downloadable .deb is
+  # published, and on demand to rebuild one from any branch. The release build
+  # reuses its own cache (shared-key `package`): the cold build is slow, a warm
+  # one is not.
+  package:
+    name: Package (.deb)
+    needs: frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # Artifacts and caches go through the runner token, not GITHUB_TOKEN.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-rust
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: package
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      # The frontends are already built (frontend-dist, restored by setup-rust),
+      # but the Tauri CLI and the `beforeBuildCommand` of ui/tv need node_modules.
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm tauri build --bundles deb
+
+      - name: Package contents
+        run: |
+          dpkg-deb -I target/release/bundle/deb/*.deb
+          dpkg-deb -c target/release/bundle/deb/*.deb
+
+      # Clean ubuntu:24.04 container: dependency resolution, ldd, headless launch.
+      - name: Install and launch on Ubuntu 24.04
+        run: bash scripts/check-deb.sh target/release/bundle/deb/open-mosaik_*_amd64.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: open-mosaik-deb
+          path: target/release/bundle/deb/*.deb
+          if-no-files-found: error
+          retention-days: 30
