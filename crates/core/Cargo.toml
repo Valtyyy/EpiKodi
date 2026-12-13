@@ -19,6 +19,7 @@ ts-rs = { workspace = true, optional = true }
 # Enables `testing` for this crate's integration tests in `tests/`.
 om-core = { path = ".", features = ["testing"] }
 tokio = { workspace = true, features = ["rt", "macros", "time", "test-util"] }
+serde-saphyr.workspace = true
 
 [features]
 ts = ["dep:ts-rs"]

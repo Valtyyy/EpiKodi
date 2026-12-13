@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use crate::recognition::is_category_folder;
 use crate::{EntryRef, SourceEntry, SourceError, SourceProvider};
 
 /// What a track says about itself. Every field is optional: tags are often
@@ -47,17 +48,24 @@ impl AudioTags {
     /// Fallback read from the path, for `…/Artist/Album/01 - Title.ext`.
     ///
     /// The two folders are only used when both exist: a file at the root of a
-    /// source, or one folder deep, has no reliable artist or album. The title
-    /// always comes from the file name, without its leading track number.
+    /// source, or one folder deep, has no reliable artist or album. A library
+    /// folder (`Musique/`, `Music/`) does not count: `Musique/Discovery/` names
+    /// no artist. The title always comes from the file name, without its
+    /// leading track number.
     pub fn from_path(entry: &EntryRef) -> AudioTags {
         let parts: Vec<&str> = entry.components().collect();
         let (folders, file) = parts.split_at(parts.len() - 1);
+        let folders: Vec<&str> = folders
+            .iter()
+            .copied()
+            .filter(|folder| !is_category_folder(folder))
+            .collect();
         let stem = file[0]
             .rsplit_once('.')
             .map_or(file[0], |(stem, _)| stem)
             .trim();
         let (track, title) = split_track_number(stem);
-        let (artist, album) = match folders {
+        let (artist, album) = match folders.as_slice() {
             [.., artist, album] => (non_empty(artist), non_empty(album)),
             _ => (None, None),
         };
@@ -178,6 +186,14 @@ mod tests {
         assert_eq!((tags.artist, tags.album), (None, None));
         assert_eq!(tags.title.as_deref(), Some("track"));
         assert_eq!(path("song.mp3").title.as_deref(), Some("song"));
+    }
+
+    #[test]
+    fn a_library_folder_is_not_an_artist() {
+        let tags = path("Musique/Discovery/01 - One More Time.mp3");
+        assert_eq!((tags.artist, tags.album), (None, None));
+        let tags = path("Music/Daft Punk/Discovery/01 - One More Time.mp3");
+        assert_eq!(tags.artist.as_deref(), Some("Daft Punk"));
     }
 
     #[test]
