@@ -13,9 +13,12 @@ use std::sync::Arc;
 use serde_json::json;
 
 pub use catalog::{
-    an_empty_library_lists_nothing, movie_pages_do_not_overlap_and_report_the_total,
+    an_empty_library_has_no_series, an_empty_library_lists_nothing,
+    episodes_are_ordered_with_their_progress, movie_pages_do_not_overlap_and_report_the_total,
     movie_rows_carry_year_poster_and_flags, movies_are_filtered_by_review,
-    movies_are_sorted_with_stable_ties,
+    movies_are_sorted_with_stable_ties, series_are_sorted_with_stable_ties,
+    series_detail_lists_seasons_and_the_episode_to_resume,
+    series_pages_do_not_overlap_and_report_the_total, series_rows_carry_counts_poster_and_review,
 };
 pub use library::{
     applied_metadata_is_read_back_and_locks_are_respected,
@@ -63,6 +66,12 @@ macro_rules! repository_contract_tests {
             movie_pages_do_not_overlap_and_report_the_total,
             movie_rows_carry_year_poster_and_flags,
             an_empty_library_lists_nothing,
+            series_are_sorted_with_stable_ties,
+            series_rows_carry_counts_poster_and_review,
+            series_pages_do_not_overlap_and_report_the_total,
+            series_detail_lists_seasons_and_the_episode_to_resume,
+            episodes_are_ordered_with_their_progress,
+            an_empty_library_has_no_series,
         );
     };
     (@cases $factory:path; $($case:ident),* $(,)?) => {

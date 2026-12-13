@@ -1083,6 +1083,29 @@ mod tests {
         ) -> Result<crate::Page<crate::MovieRow>, AppError> {
             self.0.list_movies(query, review_threshold).await
         }
+        async fn set_watched(&self, item_id: &str, watched: bool) -> Result<(), AppError> {
+            self.0.set_watched(item_id, watched).await
+        }
+        async fn list_series(
+            &self,
+            query: &crate::SeriesQuery,
+            review_threshold: f64,
+        ) -> Result<crate::Page<crate::SeriesView>, AppError> {
+            self.0.list_series(query, review_threshold).await
+        }
+        async fn series_detail(
+            &self,
+            series_id: &str,
+        ) -> Result<Option<crate::SeriesDetailView>, AppError> {
+            self.0.series_detail(series_id).await
+        }
+        async fn list_episodes(
+            &self,
+            season_id: &str,
+            review_threshold: f64,
+        ) -> Result<Vec<crate::EpisodeView>, AppError> {
+            self.0.list_episodes(season_id, review_threshold).await
+        }
         async fn link_file(&self, file_id: &str, item_id: &str) -> Result<(), AppError> {
             self.0.link_file(file_id, item_id).await
         }

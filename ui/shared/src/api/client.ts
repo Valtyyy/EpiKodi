@@ -1,10 +1,14 @@
 import type {
   ConnectionTest,
+  EpisodeView,
   InputAction,
   MovieQuery,
   MovieView,
   Page,
   ScanReport,
+  SeriesDetailView,
+  SeriesQuery,
+  SeriesView,
   SecretKey,
   SecretStatus,
   SettingsPatch,
@@ -57,6 +61,12 @@ export interface TvApiClient extends ApiClient {
    * serves `GET /api/v1/movies` to the phone.
    */
   listMovies(query: MovieQuery): Promise<Page<MovieView>>;
+  /** One page of the series grid, database only (C6). */
+  listSeries(query: SeriesQuery): Promise<Page<SeriesView>>;
+  /** A series and its seasons. Rejects with `not_found` for an unknown id. */
+  seriesDetail(seriesId: string): Promise<SeriesDetailView>;
+  /** The episodes of a season, with their resume point. Rejects with `not_found`. */
+  listEpisodes(seasonId: string): Promise<EpisodeView[]>;
   /** Events pushed by the backend (`UiBridge`). Returns the unsubscribe function. */
   onUiEvent(listener: (event: UiEvent) => void): () => void;
 }

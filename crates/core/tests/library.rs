@@ -9,7 +9,8 @@ use om_core::testing::{
 use om_core::{
     AppEvent, AudioTags, DEFAULT_REVIEW_THRESHOLD, EventBus, HealthPolicy, JobStatus,
     LibraryService, MediaFile, MediaKind, MovieFilter, MovieQuery, MovieSort, NewSource, Provider,
-    Repositories, ScanService, Settings, SettingsView, SourceKind, SourceRegistry, Work, WorkKind,
+    Repositories, ScanService, SeriesQuery, Settings, SettingsView, SourceKind, SourceRegistry,
+    Work, WorkKind,
 };
 
 // 2026-12-13, so that the current year is known to recognition.
@@ -342,6 +343,27 @@ async fn scanned_movies_are_browsable_from_the_database_alone() {
         .await
         .unwrap();
     assert_eq!(none.items.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn series_service_clamps_pages_and_reports_unknown_ids() {
+    let f = fixture().await;
+    let query = SeriesQuery {
+        sort: Default::default(),
+        order: Default::default(),
+        limit: u32::MAX,
+        offset: 0,
+    };
+    let page = f.library.list_series(query).await.unwrap();
+    assert_eq!(page.total, 0);
+    assert_eq!(
+        f.library.series_detail("nope").await.unwrap_err().code,
+        "not_found"
+    );
+    assert_eq!(
+        f.library.list_episodes("nope").await.unwrap_err().code,
+        "not_found"
+    );
 }
 
 #[tokio::test(start_paused = true)]

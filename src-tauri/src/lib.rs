@@ -65,7 +65,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::input::send_input,
+            commands::library::list_episodes,
             commands::library::list_movies,
+            commands::library::list_series,
+            commands::library::series_detail,
             commands::ping::ping,
             commands::settings::get_settings,
             commands::settings::update_settings,

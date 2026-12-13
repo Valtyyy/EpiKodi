@@ -32,6 +32,14 @@ export type { MovieSort } from "./generated/MovieSort";
 export type { MovieView } from "./generated/MovieView";
 export type { Page } from "./generated/Page";
 export type { SortOrder } from "./generated/SortOrder";
+export type { EpisodeResume } from "./generated/EpisodeResume";
+export type { EpisodeView } from "./generated/EpisodeView";
+export type { NextEpisode } from "./generated/NextEpisode";
+export type { SeasonView } from "./generated/SeasonView";
+export type { SeriesDetailView } from "./generated/SeriesDetailView";
+export type { SeriesQuery } from "./generated/SeriesQuery";
+export type { SeriesSort } from "./generated/SeriesSort";
+export type { SeriesView } from "./generated/SeriesView";
 
 export {
   useRovingGrid,
@@ -67,7 +75,14 @@ export {
   createFakeApiClient,
   sampleMovies,
 } from "./api";
-export type { ApiClient, ApiProviderProps, TvApiClient, TvApiProviderProps } from "./api";
+export type {
+  ApiClient,
+  ApiProviderProps,
+  FakeSeason,
+  FakeSeries,
+  TvApiClient,
+  TvApiProviderProps,
+} from "./api";
 
 export {
   applyTheme,

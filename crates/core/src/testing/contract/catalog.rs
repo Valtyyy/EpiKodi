@@ -1,13 +1,16 @@
-//! Contract of the read queries of the library (`MediaRepository::list_movies`).
+//! Contract of the read queries of the library (`MediaRepository::list_movies`,
+//! `list_series`, `series_detail`, `list_episodes`).
 
 use std::sync::Arc;
 
 use super::library::{episode_work, image, movie_work, track_work, with_files};
-use super::setup;
+use super::{assert_code, setup};
+use crate::repository::NOT_FOUND;
 use crate::testing::ManualClock;
 use crate::{
-    ArtworkKind, DEFAULT_REVIEW_THRESHOLD, MovieFilter, MovieMetadata, MovieQuery, MovieSort,
-    NewWork, NewWorkKind, Repositories, SortOrder,
+    ArtworkKind, DEFAULT_REVIEW_THRESHOLD, EpisodeMetadata, MovieFilter, MovieMetadata, MovieQuery,
+    MovieSort, NewWork, NewWorkKind, Repositories, SeriesMetadata, SeriesQuery, SeriesSort,
+    SortOrder,
 };
 
 fn query(sort: MovieSort, order: SortOrder, filter: MovieFilter) -> MovieQuery {
@@ -308,4 +311,502 @@ where
         .unwrap();
     assert!(page.items.is_empty());
     assert_eq!(page.total, 0);
+}
+
+fn series_query(sort: SeriesSort, order: SortOrder) -> SeriesQuery {
+    SeriesQuery {
+        sort,
+        order,
+        limit: 100,
+        offset: 0,
+    }
+}
+
+async fn series_ids(repos: &Repositories, query: &SeriesQuery) -> Vec<String> {
+    repos
+        .media
+        .list_series(query, DEFAULT_REVIEW_THRESHOLD)
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|s| s.id)
+        .collect()
+}
+
+/// Three shows and a movie that must never show up. Each file is attached on
+/// its own, 10 ms apart, so « Lost » entered first, « The Wire » then
+/// « Another Show ».
+///
+/// | file | show         | episode | duration | confidence |
+/// |------|--------------|---------|----------|------------|
+/// | f1   | Lost         | S01E02  | 60 s     | 0.95       |
+/// | f2   | Lost         | S01E03  | 60 s     | 0.95       |
+/// | f3   | Lost         | S01E01  | 60 s     | 0.95       |
+/// | f4   | Lost         | S02E01  | none     | 0.95       |
+/// | f5   | Lost         | S00E01  | none     | 0.95       |
+/// | f6   | Another Show | S01E01  | none     | 0.4        |
+/// | f7   | The Wire     | S01E01  | none     | 0.95       |
+///
+/// Ids follow `episode_work`: the first file of a show names its series
+/// (`series-f1`, `series-f7`, `series-f6`) and the first of a season names it
+/// (`season-f1` is Lost season 1, `season-f4` season 2, `season-f5` the
+/// specials); an episode is `item-<file>`.
+async fn shows<F, Fut>(make: F) -> Repositories
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, clock) = setup(make).await;
+    with_files(
+        &repos,
+        &[
+            ("f1", "Lost/S01E02.mkv"),
+            ("f2", "Lost/S01E03.mkv"),
+            ("f3", "Lost/S01E01.mkv"),
+            ("f4", "Lost/S02E01.mkv"),
+            ("f5", "Lost/S00E01.mkv"),
+            ("f6", "Another Show/S01E01.mkv"),
+            ("f7", "The Wire/S01E01.mkv"),
+            ("f8", "Films/Alien (1979).mkv"),
+        ],
+    )
+    .await;
+    let timed = |work: NewWork| NewWork {
+        duration_ms: Some(60_000),
+        ..work
+    };
+    let works = [
+        timed(episode_work("f1", "Lost", 1, 2)),
+        timed(episode_work("f2", "Lost", 1, 3)),
+        timed(episode_work("f3", "Lost", 1, 1)),
+        episode_work("f4", "Lost", 2, 1),
+        episode_work("f5", "Lost", 0, 1),
+        episode_work("f7", "The Wire", 1, 1),
+        NewWork {
+            confidence: 0.4,
+            ..episode_work("f6", "Another Show", 1, 1)
+        },
+        movie_work("f8", "m1", "Alien", 1979),
+    ];
+    for work in works {
+        repos.library.attach_works(&[work]).await.unwrap();
+        clock.advance(10);
+    }
+    repos
+}
+
+pub async fn series_are_sorted_with_stable_ties<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let repos = shows(make).await;
+    for (sort, order, expected) in [
+        // « The Wire » is under W; the movie is not a series.
+        (
+            SeriesSort::Title,
+            SortOrder::Asc,
+            ["series-f6", "series-f1", "series-f7"],
+        ),
+        (
+            SeriesSort::Title,
+            SortOrder::Desc,
+            ["series-f7", "series-f1", "series-f6"],
+        ),
+        // The date of a series is its first episode's, not its last.
+        (
+            SeriesSort::Added,
+            SortOrder::Asc,
+            ["series-f1", "series-f7", "series-f6"],
+        ),
+        (
+            SeriesSort::Added,
+            SortOrder::Desc,
+            ["series-f6", "series-f7", "series-f1"],
+        ),
+    ] {
+        assert_eq!(
+            series_ids(&repos, &series_query(sort, order)).await,
+            expected,
+            "{sort:?} {order:?}"
+        );
+    }
+}
+
+pub async fn series_rows_carry_counts_poster_and_review<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let repos = shows(make).await;
+    repos
+        .library
+        .apply_series(
+            "item-f1",
+            SeriesMetadata {
+                tmdb_id: 4607,
+                title: "Lost : Les Disparus".into(),
+                sort_title: "lost : les disparus".into(),
+                year: Some(2004),
+                overview: None,
+                genres: vec![],
+                cast: vec![],
+                artwork: vec![
+                    image(ArtworkKind::Backdrop, 'b'),
+                    image(ArtworkKind::Poster, 'c'),
+                ],
+            },
+        )
+        .await
+        .unwrap();
+    repos.media.set_watched("item-f3", true).await.unwrap();
+    assert_code(repos.media.set_watched("nope", true).await, NOT_FOUND);
+
+    let page = repos
+        .media
+        .list_series(
+            &series_query(SeriesSort::Title, SortOrder::Asc),
+            DEFAULT_REVIEW_THRESHOLD,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.total, 3);
+    let lost = page.items.iter().find(|s| s.id == "series-f1").unwrap();
+    assert_eq!(lost.title, "Lost : Les Disparus");
+    assert_eq!(lost.year, Some(2004));
+    // The poster, not the backdrop.
+    assert_eq!(lost.poster.as_deref(), Some("c".repeat(64).as_str()));
+    // Seasons 0, 1 and 2; five episodes, one watched.
+    assert_eq!(
+        (lost.season_count, lost.episode_count, lost.unwatched_count),
+        (3, 5, 4)
+    );
+    assert!(!lost.needs_review);
+
+    // One flagged episode is enough to flag the series.
+    let another = page.items.iter().find(|s| s.id == "series-f6").unwrap();
+    assert!(another.needs_review);
+    assert_eq!((another.year, another.poster.as_deref()), (None, None));
+    assert_eq!(
+        (
+            another.season_count,
+            another.episode_count,
+            another.unwatched_count
+        ),
+        (1, 1, 1)
+    );
+    // A manual correction clears the flag.
+    repos
+        .library
+        .set_match_locked("item-f6", true)
+        .await
+        .unwrap();
+    let page = repos
+        .media
+        .list_series(
+            &series_query(SeriesSort::Title, SortOrder::Asc),
+            DEFAULT_REVIEW_THRESHOLD,
+        )
+        .await
+        .unwrap();
+    assert!(page.items.iter().all(|s| !s.needs_review));
+}
+
+pub async fn series_pages_do_not_overlap_and_report_the_total<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let repos = shows(make).await;
+    let base = series_query(SeriesSort::Added, SortOrder::Desc);
+    let mut seen = Vec::new();
+    for offset in [0, 2] {
+        let page = repos
+            .media
+            .list_series(
+                &SeriesQuery {
+                    limit: 2,
+                    offset,
+                    ..base
+                },
+                DEFAULT_REVIEW_THRESHOLD,
+            )
+            .await
+            .unwrap();
+        assert_eq!((page.total, page.offset), (3, u64::from(offset)));
+        seen.extend(page.items.into_iter().map(|s| s.id));
+    }
+    assert_eq!(seen, series_ids(&repos, &base).await);
+
+    let past = repos
+        .media
+        .list_series(
+            &SeriesQuery {
+                limit: 2,
+                offset: 50,
+                ..base
+            },
+            DEFAULT_REVIEW_THRESHOLD,
+        )
+        .await
+        .unwrap();
+    assert!(past.items.is_empty());
+    assert_eq!(past.total, 3);
+}
+
+pub async fn series_detail_lists_seasons_and_the_episode_to_resume<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let repos = shows(make).await;
+    repos
+        .library
+        .apply_series(
+            "item-f1",
+            SeriesMetadata {
+                tmdb_id: 4607,
+                title: "Lost : Les Disparus".into(),
+                sort_title: "lost : les disparus".into(),
+                year: Some(2004),
+                overview: Some("Un avion s'écrase…".into()),
+                genres: vec![],
+                cast: vec![],
+                artwork: vec![
+                    image(ArtworkKind::Backdrop, 'b'),
+                    image(ArtworkKind::Poster, 'c'),
+                ],
+            },
+        )
+        .await
+        .unwrap();
+    repos
+        .library
+        .apply_episode(
+            "item-f1",
+            EpisodeMetadata {
+                title: None,
+                overview: None,
+                air_date: None,
+                duration_ms: None,
+                season_title: Some("Saison 1".into()),
+                season_artwork: vec![image(ArtworkKind::Poster, 'd')],
+                artwork: vec![],
+            },
+        )
+        .await
+        .unwrap();
+
+    let detail = repos
+        .media
+        .series_detail("series-f1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.title, "Lost : Les Disparus");
+    assert_eq!(detail.year, Some(2004));
+    assert_eq!(detail.overview.as_deref(), Some("Un avion s'écrase…"));
+    assert_eq!(detail.poster.as_deref(), Some("c".repeat(64).as_str()));
+    assert_eq!(detail.backdrop.as_deref(), Some("b".repeat(64).as_str()));
+    // By number, the specials last.
+    let seasons: Vec<_> = detail
+        .seasons
+        .iter()
+        .map(|s| (s.id.as_str(), s.number, s.episode_count, s.unwatched_count))
+        .collect();
+    assert_eq!(
+        seasons,
+        [
+            ("season-f1", 1, 3, 3),
+            ("season-f4", 2, 1, 1),
+            ("season-f5", 0, 1, 1)
+        ]
+    );
+    assert_eq!(detail.seasons[0].title.as_deref(), Some("Saison 1"));
+    assert_eq!(
+        detail.seasons[0].poster.as_deref(),
+        Some("d".repeat(64).as_str())
+    );
+    assert_eq!(detail.seasons[1].poster, None);
+
+    // Resume where the viewer left off, in watching order: S01E01 is item-f3.
+    let next = |detail: &crate::SeriesDetailView| {
+        detail
+            .next_episode
+            .as_ref()
+            .map(|n| (n.season_id.clone(), n.media_item_id.clone()))
+    };
+    assert_eq!(next(&detail), Some(("season-f1".into(), "item-f3".into())));
+    // An episode left off part way wins over an earlier one never started, even a special;
+    // a position at 0 is not a start.
+    repos.progress.save("item-f5", 0).await.unwrap();
+    let detail = repos
+        .media
+        .series_detail("series-f1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next(&detail), Some(("season-f1".into(), "item-f3".into())));
+    repos.progress.save("item-f2", 30_000).await.unwrap();
+    let detail = repos
+        .media
+        .series_detail("series-f1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next(&detail), Some(("season-f1".into(), "item-f2".into())));
+    repos.progress.clear("item-f2").await.unwrap();
+    repos.progress.clear("item-f5").await.unwrap();
+    repos.media.set_watched("item-f3", true).await.unwrap();
+    let detail = repos
+        .media
+        .series_detail("series-f1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next(&detail), Some(("season-f1".into(), "item-f1".into())));
+    assert_eq!(detail.seasons[0].unwatched_count, 2);
+    for id in ["item-f1", "item-f2"] {
+        repos.media.set_watched(id, true).await.unwrap();
+    }
+    let detail = repos
+        .media
+        .series_detail("series-f1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next(&detail), Some(("season-f4".into(), "item-f4".into())));
+    // The specials only come up when nothing else is left.
+    repos.media.set_watched("item-f4", true).await.unwrap();
+    let detail = repos
+        .media
+        .series_detail("series-f1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next(&detail), Some(("season-f5".into(), "item-f5".into())));
+    repos.media.set_watched("item-f5", true).await.unwrap();
+    let detail = repos
+        .media
+        .series_detail("series-f1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next(&detail), None);
+
+    assert_eq!(repos.media.series_detail("nope").await.unwrap(), None);
+}
+
+pub async fn episodes_are_ordered_with_their_progress<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let repos = shows(make).await;
+    repos
+        .library
+        .apply_episode(
+            "item-f3",
+            EpisodeMetadata {
+                title: Some("Pilote".into()),
+                overview: Some("Le vol 815.".into()),
+                air_date: None,
+                duration_ms: None,
+                season_title: None,
+                season_artwork: vec![],
+                artwork: vec![
+                    image(ArtworkKind::Backdrop, 'b'),
+                    image(ArtworkKind::Thumb, 'e'),
+                ],
+            },
+        )
+        .await
+        .unwrap();
+    repos.progress.save("item-f3", 25_000).await.unwrap();
+    repos.progress.save("item-f4", 5_000).await.unwrap();
+    repos.media.set_watched("item-f2", true).await.unwrap();
+
+    let episodes = repos
+        .media
+        .list_episodes("season-f1", DEFAULT_REVIEW_THRESHOLD)
+        .await
+        .unwrap();
+    // By episode number, not by file or insertion order.
+    let ids: Vec<_> = episodes.iter().map(|e| (e.number, e.id.as_str())).collect();
+    assert_eq!(ids, [(1, "item-f3"), (2, "item-f1"), (3, "item-f2")]);
+
+    let pilot = &episodes[0];
+    assert_eq!(pilot.title, "Pilote");
+    assert_eq!(pilot.overview.as_deref(), Some("Le vol 815."));
+    // The still, not the backdrop.
+    assert_eq!(pilot.still.as_deref(), Some("e".repeat(64).as_str()));
+    assert_eq!(pilot.duration_ms, Some(60_000));
+    // Position from the progress table, duration from the work.
+    let resume = pilot.resume.as_ref().unwrap();
+    assert_eq!(
+        (resume.position_ms, resume.duration_ms),
+        (25_000, Some(60_000))
+    );
+    assert!(!pilot.watched && !pilot.needs_review);
+
+    // Another episode's progress does not leak in; a watched one is flagged so.
+    assert_eq!(
+        (episodes[1].resume.as_ref(), episodes[1].watched),
+        (None, false)
+    );
+    assert_eq!(episodes[1].still, None);
+    assert!(episodes[2].watched);
+
+    // Progress of an episode with no known duration still comes back.
+    let season2 = repos
+        .media
+        .list_episodes("season-f4", DEFAULT_REVIEW_THRESHOLD)
+        .await
+        .unwrap();
+    let resume = season2[0].resume.as_ref().unwrap();
+    assert_eq!((resume.position_ms, resume.duration_ms), (5_000, None));
+
+    repos.progress.clear("item-f3").await.unwrap();
+    let again = repos
+        .media
+        .list_episodes("season-f1", DEFAULT_REVIEW_THRESHOLD)
+        .await
+        .unwrap();
+    assert_eq!(again[0].resume, None);
+
+    // The flag follows the work, not the season.
+    let another = repos
+        .media
+        .list_episodes("season-f6", DEFAULT_REVIEW_THRESHOLD)
+        .await
+        .unwrap();
+    assert!(another[0].needs_review);
+
+    assert_code(
+        repos
+            .media
+            .list_episodes("nope", DEFAULT_REVIEW_THRESHOLD)
+            .await,
+        NOT_FOUND,
+    );
+}
+
+pub async fn an_empty_library_has_no_series<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, _) = setup(make).await;
+    let page = repos
+        .media
+        .list_series(
+            &series_query(SeriesSort::Title, SortOrder::Asc),
+            DEFAULT_REVIEW_THRESHOLD,
+        )
+        .await
+        .unwrap();
+    assert!(page.items.is_empty());
+    assert_eq!(page.total, 0);
+    assert_eq!(repos.media.series_detail("series").await.unwrap(), None);
 }
