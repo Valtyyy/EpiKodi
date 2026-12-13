@@ -31,6 +31,7 @@ macro_rules! item_columns {
                             match_confidence, favorite, watched, added_at, updated_at"
     };
 }
+pub(crate) use item_columns;
 
 fn file_from_row(row: &SqliteRow) -> Result<MediaFile, AppError> {
     Ok(MediaFile {
@@ -69,7 +70,7 @@ fn tags_from_row(row: &SqliteRow) -> Result<AudioTags, AppError> {
     })
 }
 
-fn kind_to_sql(kind: MediaKind) -> &'static str {
+pub(crate) fn kind_to_sql(kind: MediaKind) -> &'static str {
     match kind {
         MediaKind::Movie => "movie",
         MediaKind::Episode => "episode",
@@ -77,7 +78,7 @@ fn kind_to_sql(kind: MediaKind) -> &'static str {
     }
 }
 
-fn item_from_row(row: &SqliteRow) -> Result<MediaItem, AppError> {
+pub(crate) fn item_from_row(row: &SqliteRow) -> Result<MediaItem, AppError> {
     let kind = match row.try_get::<&str, _>("kind").map_err(db_error)? {
         "movie" => MediaKind::Movie,
         "episode" => MediaKind::Episode,

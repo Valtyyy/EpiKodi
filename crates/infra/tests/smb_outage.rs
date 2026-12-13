@@ -23,9 +23,9 @@ use om_core::testing::{
     ManualClock, MemoryCredentialStore, MemoryRepositories, MemoryTagReader, RecordingUiBridge,
 };
 use om_core::{
-    CredentialRef, EntryRef, EventBus, HealthPolicy, MediaFile, NewSource, PlaybackLocator,
-    Repositories, ScanError, ScanService, Settings, SettingsView, Source, SourceEntry, SourceError,
-    SourceHealth, SourceKind, SourceProvider, SourceRegistry,
+    CredentialRef, EntryRef, EventBus, HealthPolicy, LibraryService, MediaFile, NewSource,
+    PlaybackLocator, Repositories, ScanError, ScanService, Settings, SettingsView, Source,
+    SourceEntry, SourceError, SourceHealth, SourceKind, SourceProvider, SourceRegistry,
 };
 
 const SOURCE: &str = "nas";
@@ -212,6 +212,12 @@ async fn fixture() -> Fixture {
         SettingsView::fixed(settings()),
         clock.clone(),
         Arc::new(MemoryTagReader::default()),
+        LibraryService::new(
+            repos.media.clone(),
+            repos.library.clone(),
+            clock.clone(),
+            EventBus::new(),
+        ),
     );
     Fixture {
         scan,

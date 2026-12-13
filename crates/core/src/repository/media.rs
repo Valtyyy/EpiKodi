@@ -26,6 +26,15 @@ pub struct MediaItem {
     pub updated_at_ms: u64,
 }
 
+impl MediaItem {
+    /// « À vérifier »: recognized with a confidence below `threshold`, and not
+    /// confirmed by hand since. A work with no score was not recognized from a
+    /// file name and has nothing to check.
+    pub fn needs_review(&self, threshold: f64) -> bool {
+        !self.match_locked && self.match_confidence.is_some_and(|c| c < threshold)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewMediaItem {
     pub id: String,

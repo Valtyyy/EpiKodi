@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 
 use super::MemorySettingsRepository;
+use super::library::{Library, LibraryDb, Queue};
 use crate::repository::{conflict, not_found};
 use crate::{
     AppError, AudioTags, Clock, DeviceRepository, ExtensionRecord, ExtensionRepository,
@@ -18,14 +19,16 @@ use crate::{
 };
 
 #[derive(Default, Clone)]
-struct Db {
+pub(super) struct Db {
     sources: BTreeMap<String, Source>,
-    files: BTreeMap<String, MediaFile>,
+    pub(super) files: BTreeMap<String, MediaFile>,
     audio_tags: BTreeMap<String, AudioTags>,
-    items: BTreeMap<String, MediaItem>,
+    pub(super) items: BTreeMap<String, MediaItem>,
     progress: BTreeMap<String, PlaybackProgress>,
     devices: BTreeMap<String, PairedDevice>,
     extensions: BTreeMap<String, ExtensionRecord>,
+    /// Works, their parents, metadata and the enrichment queue.
+    pub(super) library: LibraryDb,
 }
 
 impl Db {
@@ -42,7 +45,7 @@ impl Db {
     }
 }
 
-struct Shared {
+pub(super) struct Shared {
     db: Mutex<Db>,
     settings: Arc<MemorySettingsRepository>,
     clock: Arc<dyn Clock>,
@@ -50,13 +53,16 @@ struct Shared {
 }
 
 impl Shared {
-    fn read<T>(&self, f: impl FnOnce(&Db) -> T) -> T {
+    pub(super) fn read<T>(&self, f: impl FnOnce(&Db) -> T) -> T {
         f(&self.db.lock().unwrap())
     }
 
     /// Runs `f` on a copy and keeps it only on success: a failed write leaves
     /// nothing behind, like a rolled-back transaction.
-    fn write<T>(&self, f: impl FnOnce(&mut Db, u64) -> Result<T, AppError>) -> Result<T, AppError> {
+    pub(super) fn write<T>(
+        &self,
+        f: impl FnOnce(&mut Db, u64) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         if self.fail_writes.load(Ordering::SeqCst) {
             return Err(AppError::new(
                 crate::repository::STORAGE,
@@ -85,7 +91,7 @@ impl MemoryRepositories {
         }))
     }
 
-    /// Makes every write of the six repositories fail with `storage`.
+    /// Makes every write of the repositories fail with `storage`.
     pub fn set_fail_writes(&self, fail: bool) {
         self.0.fail_writes.store(fail, Ordering::SeqCst);
         self.0.settings.set_fail_writes(fail);
@@ -96,6 +102,8 @@ impl MemoryRepositories {
             settings: self.0.settings.clone(),
             sources: Arc::new(Sources(self.0.clone())),
             media: Arc::new(Media(self.0.clone())),
+            library: Arc::new(Library(self.0.clone())),
+            enrichment: Arc::new(Queue(self.0.clone())),
             progress: Arc::new(Progress(self.0.clone())),
             devices: Arc::new(Devices(self.0.clone())),
             extensions: Arc::new(Extensions(self.0.clone())),

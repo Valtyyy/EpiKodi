@@ -8,7 +8,9 @@
 //! - errors use the codes [`STORAGE`], [`NOT_FOUND`] and [`CONFLICT`].
 
 mod device;
+mod enrichment;
 mod extension;
+mod library;
 mod media;
 mod progress;
 mod source;
@@ -16,7 +18,15 @@ mod source;
 use std::sync::Arc;
 
 pub use device::{DeviceRepository, NewDevice, PairedDevice};
+pub use enrichment::{
+    EnrichmentJob, EnrichmentRepository, JobOutcome, JobStatus, PARKED_AT_MS, Provider,
+};
 pub use extension::{ExtensionRecord, ExtensionRepository, ExtensionStatus, NewExtension};
+pub use library::{
+    AlbumMetadata, AlbumRow, ArtistRow, ArtworkOwner, ArtworkRow, Attached, EpisodeMetadata,
+    LibraryRepository, MatchCandidate, MovieMetadata, NewArtwork, NewCandidate, NewCredit,
+    NewParent, NewWork, NewWorkKind, SeasonRow, SeriesMetadata, SeriesRow, Work, WorkKind,
+};
 pub use media::{MediaFile, MediaItem, MediaKind, MediaRepository, NewMediaFile, NewMediaItem};
 pub use progress::{PlaybackProgress, ProgressRepository};
 pub use source::{NewSource, Source, SourceKind, SourceRepository, SourceUpdate};
@@ -45,6 +55,8 @@ pub struct Repositories {
     pub settings: Arc<dyn SettingsRepository>,
     pub sources: Arc<dyn SourceRepository>,
     pub media: Arc<dyn MediaRepository>,
+    pub library: Arc<dyn LibraryRepository>,
+    pub enrichment: Arc<dyn EnrichmentRepository>,
     pub progress: Arc<dyn ProgressRepository>,
     pub devices: Arc<dyn DeviceRepository>,
     pub extensions: Arc<dyn ExtensionRepository>,

@@ -14,6 +14,11 @@ pub enum AppEvent {
         source_id: String,
         health: SourceHealth,
     },
+    /// Published by `LibraryService` when a scan created works: their
+    /// enrichment jobs are queued.
+    LibraryChanged {
+        source_id: String,
+    },
 }
 
 #[derive(Clone)]

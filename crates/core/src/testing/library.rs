@@ -1,0 +1,822 @@
+//! In-memory `LibraryRepository` and `EnrichmentRepository`, on the state of
+//! [`super::MemoryRepositories`]. Same contract as the SQLite ones.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use super::repositories::{Db, Shared};
+use crate::repository::{conflict, not_found};
+use crate::{
+    AlbumMetadata, AlbumRow, AppError, ArtistRow, ArtworkOwner, ArtworkRow, Attached,
+    EnrichmentJob, EnrichmentRepository, EpisodeMetadata, JobOutcome, JobStatus, LibraryRepository,
+    MatchCandidate, MediaItem, MediaKind, MovieMetadata, NewArtwork, NewCandidate, NewCredit,
+    NewParent, NewWork, NewWorkKind, PARKED_AT_MS, Provider, SeasonRow, SeriesMetadata, SeriesRow,
+    Work, WorkKind,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum KeyOwner {
+    Item(String),
+    Series(String),
+    Artist(String),
+    Album(String),
+}
+
+#[derive(Clone)]
+struct Movie {
+    year: Option<i32>,
+    original_title: Option<String>,
+    overview: Option<String>,
+    tmdb_id: Option<u64>,
+}
+
+#[derive(Clone)]
+struct Season {
+    series_id: String,
+    row: SeasonRow,
+}
+
+#[derive(Clone)]
+struct Episode {
+    season_id: String,
+    number: u32,
+    overview: Option<String>,
+    air_date: Option<String>,
+}
+
+#[derive(Clone)]
+struct Album {
+    title: String,
+    year: Option<i32>,
+    musicbrainz_id: Option<String>,
+    artist_id: Option<String>,
+}
+
+#[derive(Clone)]
+struct Track {
+    album_id: Option<String>,
+    artist_id: Option<String>,
+    disc: Option<u32>,
+    number: Option<u32>,
+}
+
+/// Owner of genres and cast: a movie's item or a series.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum MetaOwner {
+    Item(String),
+    Series(String),
+}
+
+#[derive(Default, Clone)]
+pub(super) struct LibraryDb {
+    keys: BTreeMap<String, KeyOwner>,
+    movies: BTreeMap<String, Movie>,
+    series: BTreeMap<String, SeriesRow>,
+    seasons: BTreeMap<String, Season>,
+    episodes: BTreeMap<String, Episode>,
+    artists: BTreeMap<String, ArtistRow>,
+    albums: BTreeMap<String, Album>,
+    tracks: BTreeMap<String, Track>,
+    genres: BTreeMap<MetaOwner, Vec<String>>,
+    cast: BTreeMap<MetaOwner, Vec<NewCredit>>,
+    artwork: Vec<(ArtworkOwner, ArtworkRow)>,
+    candidates: BTreeMap<String, Vec<MatchCandidate>>,
+    jobs: BTreeMap<String, EnrichmentJob>,
+}
+
+pub(super) struct Library(pub(super) Arc<Shared>);
+pub(super) struct Queue(pub(super) Arc<Shared>);
+
+fn job_id(item_id: &str, provider: Provider) -> String {
+    format!("job:{item_id}:{}", provider.as_str())
+}
+
+impl LibraryDb {
+    fn find(&self, key: &str) -> Option<&KeyOwner> {
+        self.keys.get(key)
+    }
+
+    fn series_for(&mut self, parent: &NewParent) -> String {
+        if let Some(KeyOwner::Series(id)) = self.find(&parent.key) {
+            return id.clone();
+        }
+        self.series.insert(
+            parent.id.clone(),
+            SeriesRow {
+                id: parent.id.clone(),
+                title: parent.name.clone(),
+                year: parent.year,
+                overview: None,
+                tmdb_id: None,
+            },
+        );
+        self.keys
+            .insert(parent.key.clone(), KeyOwner::Series(parent.id.clone()));
+        parent.id.clone()
+    }
+
+    fn season_for(&mut self, series_id: &str, number: u32, new_id: &str) -> String {
+        if let Some((id, _)) = self
+            .seasons
+            .iter()
+            .find(|(_, s)| s.series_id == series_id && s.row.number == number)
+        {
+            return id.clone();
+        }
+        self.seasons.insert(
+            new_id.to_owned(),
+            Season {
+                series_id: series_id.to_owned(),
+                row: SeasonRow {
+                    id: new_id.to_owned(),
+                    number,
+                    title: None,
+                },
+            },
+        );
+        new_id.to_owned()
+    }
+
+    fn artist_for(&mut self, parent: &NewParent) -> String {
+        if let Some(KeyOwner::Artist(id)) = self.find(&parent.key) {
+            return id.clone();
+        }
+        self.artists.insert(
+            parent.id.clone(),
+            ArtistRow {
+                id: parent.id.clone(),
+                name: parent.name.clone(),
+                musicbrainz_id: None,
+            },
+        );
+        self.keys
+            .insert(parent.key.clone(), KeyOwner::Artist(parent.id.clone()));
+        parent.id.clone()
+    }
+
+    fn album_for(&mut self, parent: &NewParent, artist_id: Option<String>) -> String {
+        if let Some(KeyOwner::Album(id)) = self.find(&parent.key) {
+            return id.clone();
+        }
+        self.albums.insert(
+            parent.id.clone(),
+            Album {
+                title: parent.name.clone(),
+                year: parent.year,
+                musicbrainz_id: None,
+                artist_id,
+            },
+        );
+        self.keys
+            .insert(parent.key.clone(), KeyOwner::Album(parent.id.clone()));
+        parent.id.clone()
+    }
+
+    fn enqueue(&mut self, item_id: &str, provider: Provider, now: u64) {
+        let id = job_id(item_id, provider);
+        self.jobs.entry(id.clone()).or_insert(EnrichmentJob {
+            id,
+            media_item_id: item_id.to_owned(),
+            provider,
+            status: JobStatus::Pending,
+            attempts: 0,
+            next_attempt_at_ms: now,
+            last_error: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+        });
+    }
+
+    fn set_artwork(&mut self, owner: &ArtworkOwner, images: &[NewArtwork]) {
+        for image in images {
+            self.artwork
+                .retain(|(o, row)| !(o == owner && row.kind == image.kind));
+            self.artwork.push((
+                owner.clone(),
+                ArtworkRow {
+                    kind: image.kind,
+                    artwork_id: image.stored.id.as_str().to_owned(),
+                    width: image.stored.width,
+                    height: image.stored.height,
+                    source_url: Some(image.source_url.clone()),
+                },
+            ));
+        }
+    }
+
+    fn set_meta(&mut self, owner: MetaOwner, genres: &[String], cast: &[NewCredit]) {
+        let mut names: Vec<String> = Vec::new();
+        for genre in genres {
+            if !names.iter().any(|n| n.eq_ignore_ascii_case(genre)) {
+                names.push(genre.clone());
+            }
+        }
+        self.genres.insert(owner.clone(), names);
+        let mut cast = cast.to_vec();
+        cast.sort_by_key(|c| c.order);
+        self.cast.insert(owner, cast);
+    }
+
+    fn artist(&self, id: Option<&String>) -> Option<ArtistRow> {
+        id.and_then(|id| self.artists.get(id)).cloned()
+    }
+
+    /// Deletes a series nothing points to any more, like the SQLite cascade.
+    fn drop_series(&mut self, id: &str) {
+        self.series.remove(id);
+        let seasons: Vec<String> = self
+            .seasons
+            .iter()
+            .filter(|(_, s)| s.series_id == id)
+            .map(|(sid, _)| sid.clone())
+            .collect();
+        for season in &seasons {
+            self.seasons.remove(season);
+        }
+        self.artwork.retain(|(owner, _)| match owner {
+            ArtworkOwner::Series(s) => s != id,
+            ArtworkOwner::Season(s) => !seasons.contains(s),
+            _ => true,
+        });
+        self.keys
+            .retain(|_, owner| owner != &KeyOwner::Series(id.to_owned()));
+        self.genres.remove(&MetaOwner::Series(id.to_owned()));
+        self.cast.remove(&MetaOwner::Series(id.to_owned()));
+    }
+}
+
+/// The item of `item_id`, which must be of `kind`.
+fn item_of<'a>(db: &'a Db, item_id: &str, kind: MediaKind) -> Result<&'a MediaItem, AppError> {
+    db.items
+        .get(item_id)
+        .filter(|item| item.kind == kind)
+        .ok_or_else(|| not_found("Média", item_id))
+}
+
+fn retitle(db: &mut Db, item_id: &str, title: &str, sort_title: &str, now: u64) {
+    if let Some(item) = db.items.get_mut(item_id) {
+        item.title = title.to_owned();
+        item.sort_title = sort_title.to_owned();
+        item.updated_at_ms = now;
+    }
+}
+
+fn fill_duration(db: &mut Db, item_id: &str, duration_ms: Option<u64>) {
+    if let Some(item) = db.items.get_mut(item_id)
+        && item.duration_ms.is_none()
+    {
+        item.duration_ms = duration_ms;
+    }
+}
+
+fn attach(db: &mut Db, work: &NewWork, now: u64) -> Result<Attached, AppError> {
+    let file = db
+        .files
+        .get(&work.file_id)
+        .ok_or_else(|| not_found("Fichier", &work.file_id))?;
+    if let Some(current) = &file.media_item_id
+        && db.items.get(current).is_some_and(|i| i.match_locked)
+    {
+        return Ok(Attached::Locked(current.clone()));
+    }
+    let existing = match db.library.find(&work.key) {
+        Some(KeyOwner::Item(id)) if db.items.contains_key(id) => Some(id.clone()),
+        _ => None,
+    };
+    let attached = match existing {
+        Some(id) => Attached::Reused(id),
+        None => {
+            if db.items.contains_key(&work.item_id) {
+                return Err(conflict("Média", &work.item_id));
+            }
+            let id = work.item_id.clone();
+            db.items.insert(
+                id.clone(),
+                MediaItem {
+                    id: id.clone(),
+                    kind: work.media_kind(),
+                    title: work.title.clone(),
+                    sort_title: work.sort_title.clone(),
+                    duration_ms: work.duration_ms,
+                    match_locked: false,
+                    match_confidence: Some(work.confidence.clamp(0.0, 1.0)),
+                    favorite: false,
+                    watched: false,
+                    added_at_ms: now,
+                    updated_at_ms: now,
+                },
+            );
+            let lib = &mut db.library;
+            match &work.kind {
+                NewWorkKind::Movie { year } => {
+                    lib.movies.insert(
+                        id.clone(),
+                        Movie {
+                            year: *year,
+                            original_title: None,
+                            overview: None,
+                            tmdb_id: None,
+                        },
+                    );
+                }
+                NewWorkKind::Episode {
+                    series,
+                    season_id,
+                    season,
+                    episode,
+                } => {
+                    let series_id = lib.series_for(series);
+                    let season_id = lib.season_for(&series_id, *season, season_id);
+                    lib.episodes.insert(
+                        id.clone(),
+                        Episode {
+                            season_id,
+                            number: *episode,
+                            overview: None,
+                            air_date: None,
+                        },
+                    );
+                }
+                NewWorkKind::Track {
+                    artist,
+                    album_artist,
+                    album,
+                    disc,
+                    number,
+                } => {
+                    let artist_id = artist.as_ref().map(|a| lib.artist_for(a));
+                    let album_artist_id = album_artist.as_ref().map(|a| lib.artist_for(a));
+                    let album_id = album.as_ref().map(|a| lib.album_for(a, album_artist_id));
+                    lib.tracks.insert(
+                        id.clone(),
+                        Track {
+                            album_id,
+                            artist_id,
+                            disc: *disc,
+                            number: *number,
+                        },
+                    );
+                }
+            }
+            lib.keys
+                .insert(work.key.clone(), KeyOwner::Item(id.clone()));
+            if let Some(provider) = work.provider() {
+                lib.enqueue(&id, provider, now);
+            }
+            Attached::Created(id)
+        }
+    };
+    let item_id = match &attached {
+        Attached::Created(id) | Attached::Reused(id) | Attached::Locked(id) => id.clone(),
+    };
+    if let Some(file) = db.files.get_mut(&work.file_id) {
+        file.media_item_id = Some(item_id);
+    }
+    Ok(attached)
+}
+
+fn work_of(db: &Db, item_id: &str) -> Option<Work> {
+    let item = db.items.get(item_id)?.clone();
+    let lib = &db.library;
+    let meta = |owner: MetaOwner| {
+        let genres = lib.genres.get(&owner).cloned().unwrap_or_default();
+        let cast = lib
+            .cast
+            .get(&owner)
+            .map(|c| c.iter().map(|c| c.name.clone()).collect())
+            .unwrap_or_default();
+        (genres, cast)
+    };
+    let (kind, (genres, cast)) = match item.kind {
+        MediaKind::Movie => {
+            let m = lib.movies.get(item_id)?;
+            let kind = WorkKind::Movie {
+                year: m.year,
+                original_title: m.original_title.clone(),
+                overview: m.overview.clone(),
+                tmdb_id: m.tmdb_id,
+            };
+            (kind, meta(MetaOwner::Item(item_id.to_owned())))
+        }
+        MediaKind::Episode => {
+            let e = lib.episodes.get(item_id)?;
+            let season = lib.seasons.get(&e.season_id)?;
+            let series = lib.series.get(&season.series_id)?.clone();
+            let owner = MetaOwner::Series(series.id.clone());
+            let kind = WorkKind::Episode {
+                series,
+                season: season.row.clone(),
+                number: e.number,
+                overview: e.overview.clone(),
+                air_date: e.air_date.clone(),
+            };
+            (kind, meta(owner))
+        }
+        MediaKind::Track => {
+            let t = lib.tracks.get(item_id)?;
+            let album = t.album_id.as_ref().and_then(|id| {
+                lib.albums.get(id).map(|a| AlbumRow {
+                    id: id.clone(),
+                    title: a.title.clone(),
+                    year: a.year,
+                    musicbrainz_id: a.musicbrainz_id.clone(),
+                    artist: lib.artist(a.artist_id.as_ref()),
+                })
+            });
+            let kind = WorkKind::Track {
+                artist: lib.artist(t.artist_id.as_ref()),
+                album,
+                disc: t.disc,
+                number: t.number,
+            };
+            (kind, (Vec::new(), Vec::new()))
+        }
+    };
+    Some(Work {
+        item,
+        kind,
+        genres,
+        cast,
+    })
+}
+
+#[async_trait]
+impl LibraryRepository for Library {
+    async fn attach_works(&self, works: &[NewWork]) -> Result<Vec<Attached>, AppError> {
+        self.0
+            .write(|db, now| works.iter().map(|w| attach(db, w, now)).collect())
+    }
+
+    async fn work(&self, item_id: &str) -> Result<Option<Work>, AppError> {
+        Ok(self.0.read(|db| work_of(db, item_id)))
+    }
+
+    async fn set_match_locked(&self, item_id: &str, locked: bool) -> Result<(), AppError> {
+        self.0.write(|db, now| {
+            let item = db
+                .items
+                .get_mut(item_id)
+                .ok_or_else(|| not_found("Média", item_id))?;
+            item.match_locked = locked;
+            item.updated_at_ms = now;
+            Ok(())
+        })
+    }
+
+    async fn apply_movie(&self, item_id: &str, meta: MovieMetadata) -> Result<bool, AppError> {
+        self.0.write(|db, now| {
+            if item_of(db, item_id, MediaKind::Movie)?.match_locked {
+                return Ok(false);
+            }
+            retitle(db, item_id, &meta.title, &meta.sort_title, now);
+            fill_duration(db, item_id, meta.duration_ms);
+            let lib = &mut db.library;
+            if let Some(movie) = lib.movies.get_mut(item_id) {
+                movie.tmdb_id = Some(meta.tmdb_id);
+                movie.year = meta.year.or(movie.year);
+                movie.original_title = meta.original_title.clone();
+                movie.overview = meta.overview.clone();
+            }
+            lib.set_meta(
+                MetaOwner::Item(item_id.to_owned()),
+                &meta.genres,
+                &meta.cast,
+            );
+            lib.set_artwork(&ArtworkOwner::Item(item_id.to_owned()), &meta.artwork);
+            Ok(true)
+        })
+    }
+
+    async fn apply_series(&self, item_id: &str, meta: SeriesMetadata) -> Result<bool, AppError> {
+        self.0.write(|db, _| {
+            if item_of(db, item_id, MediaKind::Episode)?.match_locked {
+                return Ok(false);
+            }
+            let lib = &mut db.library;
+            let episode = lib
+                .episodes
+                .get(item_id)
+                .ok_or_else(|| not_found("Épisode", item_id))?
+                .clone();
+            let series_id = lib.seasons[&episode.season_id].series_id.clone();
+            let twin = lib
+                .series
+                .values()
+                .find(|s| s.id != series_id && s.tmdb_id == Some(meta.tmdb_id))
+                .map(|s| s.id.clone());
+            if let Some(twin) = twin {
+                let number = lib.seasons[&episode.season_id].row.number;
+                let season = lib.season_for(&twin, number, &format!("{twin}:s{number}"));
+                if let Some(e) = lib.episodes.get_mut(item_id) {
+                    e.season_id = season;
+                }
+                for owner in lib.keys.values_mut() {
+                    if *owner == KeyOwner::Series(series_id.clone()) {
+                        *owner = KeyOwner::Series(twin.clone());
+                    }
+                }
+                let seasons: Vec<&String> = lib
+                    .seasons
+                    .iter()
+                    .filter(|(_, s)| s.series_id == series_id)
+                    .map(|(id, _)| id)
+                    .collect();
+                let emptied = !lib
+                    .episodes
+                    .values()
+                    .any(|e| seasons.contains(&&e.season_id));
+                if emptied {
+                    lib.drop_series(&series_id);
+                }
+                return Ok(true);
+            }
+            if let Some(series) = lib.series.get_mut(&series_id) {
+                series.title = meta.title.clone();
+                series.year = meta.year.or(series.year);
+                series.overview = meta.overview.clone();
+                series.tmdb_id = Some(meta.tmdb_id);
+            }
+            lib.set_meta(
+                MetaOwner::Series(series_id.clone()),
+                &meta.genres,
+                &meta.cast,
+            );
+            lib.set_artwork(&ArtworkOwner::Series(series_id), &meta.artwork);
+            Ok(true)
+        })
+    }
+
+    async fn apply_episode(&self, item_id: &str, meta: EpisodeMetadata) -> Result<bool, AppError> {
+        self.0.write(|db, now| {
+            if item_of(db, item_id, MediaKind::Episode)?.match_locked {
+                return Ok(false);
+            }
+            if let Some(title) = &meta.title {
+                retitle(db, item_id, title, &crate::library::sort_title(title), now);
+            }
+            fill_duration(db, item_id, meta.duration_ms);
+            let lib = &mut db.library;
+            let Some(episode) = lib.episodes.get_mut(item_id) else {
+                return Err(not_found("Épisode", item_id));
+            };
+            episode.overview = meta.overview.clone();
+            episode.air_date = meta.air_date.clone();
+            let season_id = episode.season_id.clone();
+            if let Some(title) = &meta.season_title
+                && let Some(season) = lib.seasons.get_mut(&season_id)
+            {
+                season.row.title = Some(title.clone());
+            }
+            lib.set_artwork(&ArtworkOwner::Season(season_id), &meta.season_artwork);
+            lib.set_artwork(&ArtworkOwner::Item(item_id.to_owned()), &meta.artwork);
+            Ok(true)
+        })
+    }
+
+    async fn apply_album(&self, item_id: &str, meta: AlbumMetadata) -> Result<bool, AppError> {
+        self.0.write(|db, _| {
+            if item_of(db, item_id, MediaKind::Track)?.match_locked {
+                return Ok(false);
+            }
+            let lib = &mut db.library;
+            let album_id = lib
+                .tracks
+                .get(item_id)
+                .and_then(|t| t.album_id.clone())
+                .ok_or_else(|| not_found("Album", item_id))?;
+            let taken = lib.albums.iter().any(|(id, a)| {
+                *id != album_id && a.musicbrainz_id.as_deref() == Some(&meta.musicbrainz_id)
+            });
+            let album = lib
+                .albums
+                .get_mut(&album_id)
+                .ok_or_else(|| not_found("Album", &album_id))?;
+            if !taken {
+                album.musicbrainz_id = Some(meta.musicbrainz_id.clone());
+            }
+            album.year = meta.year.or(album.year);
+            let artist_id = album.artist_id.clone();
+            if let (Some(artist_id), Some(mbid)) = (artist_id, &meta.artist_musicbrainz_id) {
+                let taken = lib.artists.values().any(|a| {
+                    a.id != artist_id && a.musicbrainz_id.as_deref() == Some(mbid.as_str())
+                });
+                if !taken && let Some(artist) = lib.artists.get_mut(&artist_id) {
+                    artist.musicbrainz_id = Some(mbid.clone());
+                }
+            }
+            lib.set_artwork(&ArtworkOwner::Album(album_id), &meta.artwork);
+            Ok(true)
+        })
+    }
+
+    async fn save_candidates(
+        &self,
+        item_id: &str,
+        candidates: &[NewCandidate],
+    ) -> Result<(), AppError> {
+        self.0.write(|db, _| {
+            if !db.items.contains_key(item_id) {
+                return Err(not_found("Média", item_id));
+            }
+            let list = db.library.candidates.entry(item_id.to_owned()).or_default();
+            list.retain(|c| !candidates.iter().any(|n| n.provider == c.provider));
+            for c in candidates {
+                list.retain(|old| {
+                    !(old.provider == c.provider && old.external_id == c.external_id)
+                });
+                list.push(MatchCandidate {
+                    provider: c.provider,
+                    external_id: c.external_id.clone(),
+                    title: c.title.clone(),
+                    year: c.year,
+                    score: c.score.clamp(0.0, 1.0),
+                });
+            }
+            Ok(())
+        })
+    }
+
+    async fn candidates(&self, item_id: &str) -> Result<Vec<MatchCandidate>, AppError> {
+        let mut all = self.0.read(|db| {
+            db.library
+                .candidates
+                .get(item_id)
+                .cloned()
+                .unwrap_or_default()
+        });
+        all.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.external_id.cmp(&b.external_id))
+        });
+        Ok(all)
+    }
+
+    async fn artwork(&self, owner: &ArtworkOwner) -> Result<Vec<ArtworkRow>, AppError> {
+        let mut rows: Vec<ArtworkRow> = self.0.read(|db| {
+            db.library
+                .artwork
+                .iter()
+                .filter(|(o, _)| o == owner)
+                .map(|(_, row)| row.clone())
+                .collect()
+        });
+        rows.sort_by_key(|r| r.kind.as_str());
+        Ok(rows)
+    }
+}
+
+#[async_trait]
+impl EnrichmentRepository for Queue {
+    async fn enqueue(&self, item_id: &str, provider: Provider) -> Result<(), AppError> {
+        self.0.write(|db, now| {
+            if !db.items.contains_key(item_id) {
+                return Err(not_found("Média", item_id));
+            }
+            db.library.enqueue(item_id, provider, now);
+            Ok(())
+        })
+    }
+
+    async fn job(
+        &self,
+        item_id: &str,
+        provider: Provider,
+    ) -> Result<Option<EnrichmentJob>, AppError> {
+        Ok(self
+            .0
+            .read(|db| db.library.jobs.get(&job_id(item_id, provider)).cloned()))
+    }
+
+    async fn claim_due(
+        &self,
+        provider: Provider,
+        now_ms: u64,
+    ) -> Result<Option<EnrichmentJob>, AppError> {
+        self.0.write(|db, now| {
+            let due = db
+                .library
+                .jobs
+                .values()
+                .filter(|j| {
+                    j.provider == provider
+                        && j.status == JobStatus::Pending
+                        && j.next_attempt_at_ms <= now_ms
+                        && j.next_attempt_at_ms < PARKED_AT_MS
+                })
+                .min_by(|a, b| {
+                    (a.next_attempt_at_ms, a.created_at_ms, &a.id).cmp(&(
+                        b.next_attempt_at_ms,
+                        b.created_at_ms,
+                        &b.id,
+                    ))
+                })
+                .map(|j| j.id.clone());
+            Ok(due.and_then(|id| {
+                let job = db.library.jobs.get_mut(&id)?;
+                job.status = JobStatus::Running;
+                job.updated_at_ms = now;
+                Some(job.clone())
+            }))
+        })
+    }
+
+    async fn finish(&self, job_id: &str, outcome: JobOutcome) -> Result<(), AppError> {
+        self.0.write(|db, now| {
+            let job = db
+                .library
+                .jobs
+                .get_mut(job_id)
+                .ok_or_else(|| not_found("Tâche", job_id))?;
+            job.updated_at_ms = now;
+            match outcome {
+                JobOutcome::Done => {
+                    job.status = JobStatus::Done;
+                    job.attempts += 1;
+                    job.last_error = None;
+                }
+                JobOutcome::Failed { error } => {
+                    job.status = JobStatus::Failed;
+                    job.attempts += 1;
+                    job.last_error = Some(error);
+                }
+                JobOutcome::Retry { at_ms, error } => {
+                    job.status = JobStatus::Pending;
+                    job.attempts += 1;
+                    job.next_attempt_at_ms = at_ms.min(PARKED_AT_MS - 1);
+                    job.last_error = Some(error);
+                }
+                JobOutcome::Parked { error } => {
+                    job.status = JobStatus::Pending;
+                    job.next_attempt_at_ms = PARKED_AT_MS;
+                    job.last_error = Some(error);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    async fn next_due_at(&self, provider: Provider) -> Result<Option<u64>, AppError> {
+        Ok(self.0.read(|db| {
+            db.library
+                .jobs
+                .values()
+                .filter(|j| j.provider == provider && j.status == JobStatus::Pending)
+                .map(|j| j.next_attempt_at_ms)
+                .filter(|&at| at < PARKED_AT_MS)
+                .min()
+        }))
+    }
+
+    async fn park_pending(&self, provider: Provider, error: &str) -> Result<u64, AppError> {
+        self.0.write(|db, now| {
+            let mut count = 0;
+            for job in db.library.jobs.values_mut() {
+                if job.provider == provider
+                    && job.status == JobStatus::Pending
+                    && job.next_attempt_at_ms != PARKED_AT_MS
+                {
+                    job.next_attempt_at_ms = PARKED_AT_MS;
+                    job.last_error = Some(error.to_owned());
+                    job.updated_at_ms = now;
+                    count += 1;
+                }
+            }
+            Ok(count)
+        })
+    }
+
+    async fn wake(&self, provider: Provider, now_ms: u64, parked: bool) -> Result<u64, AppError> {
+        self.0.write(|db, now| {
+            let mut count = 0;
+            for job in db.library.jobs.values_mut() {
+                if job.provider == provider
+                    && job.status == JobStatus::Pending
+                    && job.next_attempt_at_ms > now_ms
+                    && (parked || !job.is_parked())
+                {
+                    job.next_attempt_at_ms = now_ms;
+                    job.updated_at_ms = now;
+                    count += 1;
+                }
+            }
+            Ok(count)
+        })
+    }
+
+    async fn recover(&self) -> Result<u64, AppError> {
+        self.0.write(|db, now| {
+            let mut count = 0;
+            for job in db.library.jobs.values_mut() {
+                if job.status == JobStatus::Running {
+                    job.status = JobStatus::Pending;
+                    job.updated_at_ms = now;
+                    count += 1;
+                }
+            }
+            Ok(count)
+        })
+    }
+}

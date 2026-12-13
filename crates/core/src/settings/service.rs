@@ -68,6 +68,9 @@ pub struct SettingsService {
     env: Arc<dyn Environment>,
     secrets: Arc<dyn SecretStore>,
     tx: Arc<watch::Sender<Arc<Settings>>>,
+    /// Bumped on every secret written or cleared, so a consumer (the
+    /// enrichment queue) resumes without polling the keyring.
+    secrets_revision: Arc<watch::Sender<u64>>,
     meta: Arc<Mutex<SettingsMeta>>,
     // Serialises updates so two concurrent patches cannot overwrite each other.
     write_lock: Arc<AsyncMutex<()>>,
@@ -157,6 +160,7 @@ impl SettingsService {
             env,
             secrets,
             tx: Arc::new(tx),
+            secrets_revision: Arc::new(watch::channel(0).0),
             meta: Arc::new(Mutex::new(meta)),
             write_lock: Arc::new(AsyncMutex::new(())),
         }
@@ -235,12 +239,14 @@ impl SettingsService {
             .set(key, value)
             .await
             .map_err(secret_app_error)?;
+        self.secrets_revision.send_modify(|r| *r += 1);
         Ok(self.secret_status(key).await)
     }
 
     pub async fn clear_secret(&self, key: SecretKey) -> Result<SecretStatus, AppError> {
         self.ensure_secret_writable(key)?;
         self.secrets.clear(key).await.map_err(secret_app_error)?;
+        self.secrets_revision.send_modify(|r| *r += 1);
         Ok(self.secret_status(key).await)
     }
 
@@ -268,7 +274,7 @@ impl SettingsService {
     }
 
     pub fn view(&self) -> SettingsView {
-        SettingsView::new(self.tx.subscribe())
+        SettingsView::new(self.tx.subscribe(), self.secrets_revision.subscribe())
     }
 
     /// The typed settings currently in effect.

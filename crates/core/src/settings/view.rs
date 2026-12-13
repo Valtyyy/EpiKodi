@@ -11,20 +11,22 @@ use super::catalog::Settings;
 #[derive(Clone)]
 pub struct SettingsView {
     rx: watch::Receiver<Arc<Settings>>,
+    secrets: watch::Receiver<u64>,
 }
 
 impl SettingsView {
-    pub(super) fn new(rx: watch::Receiver<Arc<Settings>>) -> Self {
-        Self { rx }
+    pub(super) fn new(rx: watch::Receiver<Arc<Settings>>, secrets: watch::Receiver<u64>) -> Self {
+        Self { rx, secrets }
     }
 
     /// A view that never changes, for tests.
     pub fn fixed(settings: Settings) -> Self {
         let (tx, rx) = watch::channel(Arc::new(settings));
+        let (_, secrets) = watch::channel(0);
         // Keeping the sender alive would need a field; `changed()` handles the
         // closed channel by pending forever instead.
         drop(tx);
-        Self { rx }
+        Self { rx, secrets }
     }
 
     pub fn current(&self) -> Arc<Settings> {
@@ -38,5 +40,14 @@ impl SettingsView {
             std::future::pending::<()>().await;
         }
         self.rx.borrow_and_update().clone()
+    }
+
+    /// Resolves after the next secret is saved or cleared (the TMDB key). The
+    /// value itself stays behind `SettingsService::secret`. Pends forever once
+    /// the service is gone, like `changed`.
+    pub async fn secrets_changed(&mut self) {
+        if self.secrets.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
     }
 }

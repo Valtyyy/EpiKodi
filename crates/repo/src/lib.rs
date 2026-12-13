@@ -3,7 +3,9 @@
 
 pub mod db;
 mod device;
+mod enrichment;
 mod extension;
+mod library;
 mod media;
 mod progress;
 mod settings;
@@ -16,7 +18,9 @@ use om_core::{AppError, Clock, Repositories};
 use sqlx::SqlitePool;
 
 pub use device::SqliteDeviceRepository;
+pub use enrichment::SqliteEnrichmentRepository;
 pub use extension::SqliteExtensionRepository;
+pub use library::SqliteLibraryRepository;
 pub use media::SqliteMediaRepository;
 pub use progress::SqliteProgressRepository;
 pub use settings::SqliteSettingsRepository;
@@ -39,6 +43,8 @@ pub fn repositories(pool: SqlitePool, clock: Arc<dyn Clock>) -> Repositories {
         settings: Arc::new(SqliteSettingsRepository::new(pool.clone(), clock.clone())),
         sources: Arc::new(SqliteSourceRepository::new(pool.clone(), clock.clone())),
         media: Arc::new(SqliteMediaRepository::new(pool.clone(), clock.clone())),
+        library: Arc::new(SqliteLibraryRepository::new(pool.clone(), clock.clone())),
+        enrichment: Arc::new(SqliteEnrichmentRepository::new(pool.clone(), clock.clone())),
         progress: Arc::new(SqliteProgressRepository::new(pool.clone(), clock.clone())),
         devices: Arc::new(SqliteDeviceRepository::new(pool.clone(), clock.clone())),
         extensions: Arc::new(SqliteExtensionRepository::new(pool, clock)),

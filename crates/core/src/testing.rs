@@ -2,6 +2,7 @@
 
 mod artwork;
 pub mod contract;
+mod library;
 mod metadata;
 mod music_metadata;
 mod repositories;

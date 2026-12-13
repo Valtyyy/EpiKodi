@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use infra::{
     DefaultSourceProviderFactory, FileArtworkStore, KeyringSecretStore, LoftyTagReader,
-    ProcessEnvironment, SystemClock,
+    MusicBrainzProvider, OfflineMetadataProvider, ProcessEnvironment, SystemClock, TmdbProvider,
 };
 use om_core::{
-    AppError, ArtworkStore, Clock, CredentialStore, Environment, EventBus, HealthPolicy,
-    InputService, PingService, PlayerEngine, Repositories, ScanService, SecretStore,
-    SettingWarning, SettingsService, SettingsView, SourceRegistry, SourceService, UiBridge,
+    AppError, ArtworkStore, Clock, CredentialStore, EnrichmentService, Environment, EventBus,
+    HealthPolicy, InputService, LibraryService, MetadataProvider, MusicMetadataProvider,
+    PingService, PlayerEngine, Repositories, ScanService, SecretStore, SettingWarning,
+    SettingsService, SettingsView, SourceRegistry, SourceService, UiBridge,
 };
 use player_mpv::{MpvEngine, MpvOptions, VideoOutput};
 use tauri::Manager;
@@ -24,13 +25,23 @@ const ARTWORK_DIR: &str = "artwork";
 /// Every service of the application. Add new services here.
 pub struct Services {
     pub artwork: Arc<dyn ArtworkStore>,
+    pub enrichment: EnrichmentService,
     pub events: EventBus,
     pub input: InputService,
+    pub library: LibraryService,
     pub ping: PingService,
     pub registry: SourceRegistry,
     pub scan: ScanService,
     pub settings: SettingsService,
     pub sources: SourceService,
+}
+
+/// The network side of enrichment: metadata providers and the image store.
+/// Each receives the settings view (language, timeouts, contact, read hot).
+pub struct Metadata {
+    pub tmdb: Arc<dyn MetadataProvider>,
+    pub music: Arc<dyn MusicMetadataProvider>,
+    pub artwork: Arc<dyn ArtworkStore>,
 }
 
 /// The playback engine and the right to draw its video, for the window.
@@ -93,24 +104,44 @@ pub async fn build(data_dir: &Path, ui: Arc<dyn UiBridge>) -> Result<Services, A
     };
     // One keyring, seen through its two ports (ADR-0010).
     let keyring = Arc::new(KeyringSecretStore::new());
+    let env: Arc<dyn Environment> = Arc::new(ProcessEnvironment);
     // Next to the database, in the data directory and not the XDG cache: the
     // images must outlive a cache purge so the library stays usable offline.
     let artwork_root = data_dir.join(ARTWORK_DIR);
+    let secrets: Arc<dyn SecretStore> = keyring.clone();
+    let provider_env = env.clone();
     Ok(assemble(
         repos,
-        Arc::new(ProcessEnvironment),
+        env,
         keyring.clone(),
         keyring,
         ui,
         warnings,
         // §9: without an HTTP client the app still starts, with the images
-        // already on disk and no new downloads.
-        move |settings| match FileArtworkStore::new(artwork_root.clone(), settings.clone()) {
-            Ok(store) => Arc::new(store),
-            Err(e) => {
-                eprintln!("téléchargement des images indisponible : {e}");
-                Arc::new(FileArtworkStore::offline(artwork_root, settings))
-            }
+        // already on disk, no new downloads and the enrichment jobs kept for
+        // a later start.
+        move |settings| Metadata {
+            tmdb: match TmdbProvider::new(secrets, provider_env, settings.clone()) {
+                Ok(tmdb) => Arc::new(tmdb),
+                Err(e) => {
+                    eprintln!("enrichissement TMDB indisponible : {e}");
+                    Arc::new(OfflineMetadataProvider)
+                }
+            },
+            music: match MusicBrainzProvider::new(settings.clone()) {
+                Ok(music) => Arc::new(music),
+                Err(e) => {
+                    eprintln!("enrichissement MusicBrainz indisponible : {e}");
+                    Arc::new(OfflineMetadataProvider)
+                }
+            },
+            artwork: match FileArtworkStore::new(artwork_root.clone(), settings.clone()) {
+                Ok(store) => Arc::new(store),
+                Err(e) => {
+                    eprintln!("téléchargement des images indisponible : {e}");
+                    Arc::new(FileArtworkStore::offline(artwork_root, settings))
+                }
+            },
         },
     )
     .await)
@@ -124,8 +155,9 @@ async fn open_database(data_dir: &Path, clock: Arc<dyn Clock>) -> Result<Reposit
 
 /// Wires services from already-built ports; tests call it with fakes.
 /// The library repositories are opened here at startup and handed to their
-/// services as those services are added (EPIC 05 onwards). `artwork` receives
-/// the settings view because the store reads the network timeout from it.
+/// services as those services are added (EPIC 05 onwards). `metadata`
+/// receives the settings view because the providers and the store read the
+/// network timeout, language and contact from it.
 async fn assemble(
     repos: Repositories,
     env: Arc<dyn Environment>,
@@ -133,7 +165,7 @@ async fn assemble(
     credentials: Arc<dyn CredentialStore>,
     ui: Arc<dyn UiBridge>,
     warnings: Vec<SettingWarning>,
-    artwork: impl FnOnce(SettingsView) -> Arc<dyn ArtworkStore>,
+    metadata: impl FnOnce(SettingsView) -> Metadata,
 ) -> Services {
     let events = EventBus::new();
     let settings =
@@ -161,6 +193,12 @@ async fn assemble(
         settings.view(),
     );
     sources.register_stored().await;
+    let library = LibraryService::new(
+        repos.media.clone(),
+        repos.library.clone(),
+        Arc::new(SystemClock),
+        events.clone(),
+    );
     let scan = ScanService::new(
         registry.clone(),
         repos.sources,
@@ -168,11 +206,29 @@ async fn assemble(
         settings.view(),
         Arc::new(SystemClock),
         Arc::new(LoftyTagReader::new(walk_permits)),
+        library.clone(),
     );
-    let artwork = artwork(settings.view());
+    let Metadata {
+        tmdb,
+        music,
+        artwork,
+    } = metadata(settings.view());
+    // Started by `lib.rs` once every service is managed (`run`).
+    let enrichment = EnrichmentService::new(
+        repos.library,
+        repos.enrichment,
+        tmdb,
+        music,
+        artwork.clone(),
+        Arc::new(SystemClock),
+        events.clone(),
+        settings.view(),
+    );
     Services {
         artwork,
+        enrichment,
         input: InputService::new(ui),
+        library,
         ping: PingService::new(Arc::new(SystemClock), events.clone()),
         registry,
         scan,
@@ -187,8 +243,10 @@ async fn assemble(
 pub fn register<R: tauri::Runtime>(app: &impl Manager<R>, services: Services) {
     let Services {
         artwork,
+        enrichment,
         events,
         input,
+        library,
         ping,
         registry,
         scan,
@@ -197,8 +255,10 @@ pub fn register<R: tauri::Runtime>(app: &impl Manager<R>, services: Services) {
     } = services;
 
     app.manage(artwork);
+    app.manage(enrichment);
     app.manage(events);
     app.manage(input);
+    app.manage(library);
     app.manage(ping);
     app.manage(registry);
     app.manage(scan);
@@ -209,11 +269,19 @@ pub fn register<R: tauri::Runtime>(app: &impl Manager<R>, services: Services) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use om_core::testing::MemoryArtworkStore;
     use om_core::testing::{
-        ManualClock, MemoryCredentialStore, MemoryEnvironment, MemoryRepositories,
-        MemorySecretStore, RecordingUiBridge,
+        ManualClock, MemoryArtworkStore, MemoryCredentialStore, MemoryEnvironment,
+        MemoryMetadataProvider, MemoryMusicMetadataProvider, MemoryRepositories, MemorySecretStore,
+        RecordingUiBridge,
     };
+
+    fn fakes(_: SettingsView) -> Metadata {
+        Metadata {
+            tmdb: Arc::new(MemoryMetadataProvider::default()),
+            music: Arc::new(MemoryMusicMetadataProvider::default()),
+            artwork: Arc::new(MemoryArtworkStore::default()),
+        }
+    }
     use om_core::{SourceHealth, SourceKind};
 
     #[tokio::test]
@@ -226,7 +294,7 @@ mod tests {
             Arc::new(MemoryCredentialStore::default()),
             Arc::new(RecordingUiBridge::default()),
             Vec::new(),
-            |_| Arc::new(MemoryArtworkStore::default()),
+            fakes,
         )
         .await;
         register(&app, services);
@@ -236,8 +304,16 @@ mod tests {
             app.try_state::<Arc<dyn ArtworkStore>>().is_some(),
             "ArtworkStore"
         );
+        assert!(
+            app.try_state::<EnrichmentService>().is_some(),
+            "EnrichmentService"
+        );
         assert!(app.try_state::<EventBus>().is_some(), "EventBus");
         assert!(app.try_state::<InputService>().is_some(), "InputService");
+        assert!(
+            app.try_state::<LibraryService>().is_some(),
+            "LibraryService"
+        );
         assert!(app.try_state::<PingService>().is_some(), "PingService");
         assert!(app.try_state::<ScanService>().is_some(), "ScanService");
         assert!(
@@ -277,12 +353,57 @@ mod tests {
             Arc::new(MemoryCredentialStore::default()),
             Arc::new(RecordingUiBridge::default()),
             Vec::new(),
-            |_| Arc::new(MemoryArtworkStore::default()),
+            fakes,
         )
         .await;
         assert!(services.registry.provider("films").is_some());
         // Registered, not probed yet: the monitor is not running in this test.
         assert_eq!(services.registry.health("nas"), Some(SourceHealth::Online));
+    }
+
+    /// The scan is wired to recognition, and recognition to the queue.
+    #[tokio::test]
+    async fn a_scanned_file_becomes_a_queued_work() {
+        let dir = std::env::temp_dir().join(format!("om-library-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Films")).unwrap();
+        std::fs::write(dir.join("Films").join("Alien (1979).mkv"), b"x").unwrap();
+        let repos = MemoryRepositories::new(Arc::new(ManualClock::new(0))).repositories();
+        repos
+            .sources
+            .insert(om_core::NewSource {
+                id: "films".into(),
+                kind: SourceKind::Local,
+                name: "Films".into(),
+                location: dir.to_string_lossy().into_owned(),
+                credential_ref: None,
+            })
+            .await
+            .unwrap();
+        let services = assemble(
+            repos.clone(),
+            Arc::new(MemoryEnvironment::default()),
+            Arc::new(MemorySecretStore::default()),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(RecordingUiBridge::default()),
+            Vec::new(),
+            fakes,
+        )
+        .await;
+        let report = services.scan.rescan("films").await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(report.unwrap().recognized, 1);
+        let file = &repos.media.list_files("films").await.unwrap()[0];
+        let item = file.media_item_id.as_deref().unwrap();
+        assert_eq!(
+            repos.media.get_item(item).await.unwrap().unwrap().title,
+            "Alien"
+        );
+        let job = repos
+            .enrichment
+            .job(item, om_core::Provider::Tmdb)
+            .await
+            .unwrap();
+        assert!(job.is_some());
     }
 }
 

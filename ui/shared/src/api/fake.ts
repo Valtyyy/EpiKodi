@@ -250,6 +250,7 @@ export function createFakeApiClient(
         restored: 0,
         marked_missing: 0,
         purged: 0,
+        recognized: 0,
       };
     },
     listSources: async () =>
