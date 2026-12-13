@@ -9,9 +9,10 @@ use infra::{
 };
 use om_core::{
     AppError, Clock, CredentialStore, Environment, EventBus, HealthPolicy, InputService,
-    PingService, Repositories, ScanService, SecretStore, SettingWarning, SettingsService,
-    SourceRegistry, SourceService, UiBridge,
+    PingService, PlayerEngine, Repositories, ScanService, SecretStore, SettingWarning,
+    SettingsService, SourceRegistry, SourceService, UiBridge,
 };
+use player_mpv::{MpvEngine, MpvOptions, VideoOutput};
 use tauri::Manager;
 use tokio::sync::Semaphore;
 
@@ -28,13 +29,41 @@ pub struct Services {
     pub sources: SourceService,
 }
 
-/// `build` with the Tauri implementation of `UiBridge`, so `lib.rs` never picks a port
-/// implementation itself (ADR-0003).
+/// The playback engine and the right to draw its video, for the window.
+pub struct Video {
+    pub engine: Arc<dyn PlayerEngine>,
+    pub output: VideoOutput,
+}
+
+/// `build` with the Tauri implementation of `UiBridge`, plus the libmpv engine, so
+/// `lib.rs` never picks a port implementation itself (ADR-0003).
 pub async fn build_for_app<R: tauri::Runtime>(
     data_dir: &Path,
     app: tauri::AppHandle<R>,
-) -> Result<Services, AppError> {
-    build(data_dir, Arc::new(TauriUiBridge::new(app))).await
+) -> Result<(Services, Option<Video>), AppError> {
+    let ui: Arc<dyn UiBridge> = Arc::new(TauriUiBridge::new(app));
+    let services = build(data_dir, ui.clone()).await?;
+    Ok((services, start_player(ui)))
+}
+
+/// §9: the app starts without playback rather than not at all.
+fn start_player(ui: Arc<dyn UiBridge>) -> Option<Video> {
+    let engine = match MpvEngine::start(MpvOptions::default()) {
+        Ok(engine) => engine,
+        Err(e) => {
+            eprintln!("lecteur indisponible : {e}");
+            return None;
+        }
+    };
+    let output = engine.video_output()?;
+    let video_drawn = engine.video_drawn();
+    let engine: Arc<dyn PlayerEngine> = Arc::new(engine);
+    tauri::async_runtime::spawn(om_core::report_playback_activity(
+        engine.subscribe(),
+        video_drawn,
+        ui,
+    ));
+    Some(Video { engine, output })
 }
 
 /// Builds the service graph with the real port implementations.

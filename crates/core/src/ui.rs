@@ -18,10 +18,27 @@ pub enum UiEvent {
         source_id: String,
         health: SourceHealth,
     },
+    /// A file is open in the player, or no longer is. While active, the TV
+    /// interface stays transparent over the video (ADR-0002, plan A).
+    Playback { active: bool },
 }
 
 /// Implemented with `AppHandle::emit` in `src-tauri`; services never see Tauri.
 pub trait UiBridge: Send + Sync {
     /// Fire and forget: no interface listening is not an error.
     fn send(&self, event: UiEvent);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playback_wire_format() {
+        let json = serde_json::to_value(UiEvent::Playback { active: true }).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "type": "playback", "active": true })
+        );
+    }
 }

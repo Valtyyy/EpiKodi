@@ -394,6 +394,9 @@ Fonctions pures dans `core::recognition`, sans I/O, testées sur un corpus de ca
 
 - `LC_NUMERIC` doit valoir `C`, sinon `mpv_create` échoue (mpv 0.37 ; la 0.40 démarre quand même, la règle vaut pour toutes les versions). `setlocale` n'étant pas sûr entre fils, la locale est fixée en tête de `main`, avant tout fil, et `gtk::disable_setlocale` empêche GTK de la changer ([ADR-0011](docs/adr/0011-locale-du-processus.md)).
 - Le contexte de rendu doit exister avant le chargement d'une vidéo, sinon mpv ouvre sa propre fenêtre. Il exige lui-même un contexte OpenGL actif. Le chargement (`PlayerCommand::Load`) attend donc le signal `realize` de la surface.
+- Le contexte de rendu doit être libéré avant la destruction du cœur mpv.
+
+**Surface vidéo (`crates/player-mpv/src/render.rs`, `src-tauri/src/video_surface.rs`) :** le moteur démarre dans `bootstrap.rs` et reste dans l'état Tauri (`Arc<dyn PlayerEngine>`) : libérer sa dernière référence arrête le fil `mpv`. `MpvEngine::video_output` remet une seule fois un `VideoOutput` à la racine de composition. Tant qu'il existe sans moteur de rendu prêt, le fil `mpv` met `Load` en attente : la commande répond tout de suite, seul le dernier chargement est gardé, `Stop` l'annule. `realize` de la `GtkGLArea` crée le contexte de rendu (`VideoOutput::create_renderer`, contexte GL courant), ce qui libère le chargement en attente. Si le `VideoOutput` disparaît sans avoir dessiné, le chargement part quand même, sans image, avec un événement `Error`. Le contexte de rendu est créé sur un second client mpv, ouvert par le fil `mpv` : le cœur vit tant que ce client existe, quel que soit l'ordre de libération du moteur et de la surface. `unrealize` libère le contexte de rendu, contexte GL courant. Le callback de mise à jour de mpv ne fait qu'appeler `Notify::notify_one` ; une tâche locale de la boucle GTK attend ce `Notify` et appelle `queue_render`. Cela remplace le `glib::MainContext::channel` déprécié du spike. La fenêtre est transparente ; pendant la lecture, `report_playback_activity` envoie `UiEvent::Playback { active }` et `ui/tv` passe en fond transparent. F11 (intercepté sur la fenêtre GTK) et la commande `toggle_fullscreen` basculent le plein écran.
 - Le rendu ne doit jamais attendre un appel à l'API cliente, sous peine d'interblocage. D'où le fil `mpv` dédié et une boucle GTK qui ne fait que dessiner.
 
 ### 5.2 Affichage de la vidéo : le risque n°1
@@ -414,6 +417,8 @@ flowchart LR
 ```
 
 **Plan A, retenu si le test passe.** La racine de composition retire le webview du `default_vbox()` de la fenêtre et construit `GtkOverlay { GtkGLArea, WebView transparent }`. Ces API existent bien (`default_vbox`, `gtk_window`, `with_webview`), et le rendu mpv dans une `GtkGLArea` est une approche établie. En revanche, **je n'ai trouvé aucune source confirmant un WebKitGTK transparent par-dessus une `GtkGLArea`** : c'est une hypothèse.
+
+**Plan A implémenté** (issue #57), seul : `compose_overlay` dans `src-tauri/src/video_surface.rs` est le seul endroit qui connaît le conteneur. Le plan B et son réglage de démarrage (proposition `OPEN_MOSAIK_VIDEO_PLAN` de l'ADR-0002) ne sont pas réalisés.
 
 **Plan B, solution de repli.** Même `GtkGLArea`, mais un `GtkStack` affiche soit l'interface soit la vidéo. Pendant la lecture, le clavier est relayé par GTK et les informations passent par l'OSD de mpv. Le résultat est moins riche et moins accessible, mais ne dépend d'aucune composition. La télécommande reste entièrement fonctionnelle, et le code de rendu est réutilisé.
 
@@ -1038,7 +1043,7 @@ Le suivi 1 tombe maintenant : le test vidéo et le test SMB sont à lancer immé
 
 **Hypothèses testées par l'EPIC 02** (résultats dans `docs/spikes/`) :
 
-- WebKitGTK transparent au-dessus d'une `GtkGLArea` (§5.2) : **validé sur AMD**, Wayland et XWayland. Plan A retenu, plan B en repli ([ADR-002](docs/adr/0002-composition-video.md), [spike 2.1](docs/spikes/2.1-composition-video.md)). Intel, NVIDIA et une session X11 native restent à mesurer.
+- WebKitGTK transparent au-dessus d'une `GtkGLArea` (§5.2) : **validé sur AMD**, Wayland et XWayland. Plan A retenu, plan B en repli ([ADR-002](docs/adr/0002-composition-video.md), [spike 2.1](docs/spikes/2.1-composition-video.md)). Plan A implémenté dans l'application (#57) ; l'affichage à l'écran, le clavier physique et la souris restent à confirmer à la main, comme Intel, NVIDIA et une session X11 native.
 - Listage récursif, `read_at`, NTLM et accès invité avec la crate `smb` (§5.3) : **validé**, avec des garde-fous : délai externe obligatoire, client recréé après une erreur réseau, invité via `/GUEST` ([ADR-004](docs/adr/0004-client-smb-et-passerelle.md), [spike 2.3](docs/spikes/2.3-smb.md)).
 - Orca sur l'interface WebKitGTK (§6) : **partiel**. Rôles, noms et focus sont exposés, mais aucune région `aria-live` n'émet d'événement AT-SPI. Le port `Announcer` (speech-dispatcher) est probablement nécessaire. À confirmer à l'écoute ([spike 2.5](docs/spikes/2.5-orca.md)).
 - Compatibilité de QuickJS avec seccomp et Landlock après initialisation (§7) : **validé**. Le repli sans Landlock est journalisé ([spike 2.7](docs/spikes/2.7-quickjs-sandbox.md)).

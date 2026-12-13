@@ -29,7 +29,10 @@ pub use error::AppError;
 pub use events::{AppEvent, EventBus};
 pub use input::{InputAction, InputService};
 pub use ping::{PingReply, PingService};
-pub use player::{EndReason, PlayTarget, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent};
+pub use player::{
+    EndReason, PlayTarget, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent,
+    report_playback_activity,
+};
 pub use repository::{
     DeviceRepository, ExtensionRecord, ExtensionRepository, ExtensionStatus, MediaFile, MediaItem,
     MediaKind, MediaRepository, NewDevice, NewExtension, NewMediaFile, NewMediaItem, NewSource,

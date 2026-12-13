@@ -10,7 +10,7 @@ ext-protocol = { path = "../ext-protocol" }
 serde.workspace = true
 serde_json.workspace = true
 async-trait.workspace = true
-tokio = { workspace = true, features = ["sync", "time"] }
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
 thiserror.workspace = true
 futures-util.workspace = true
 ts-rs = { workspace = true, optional = true }

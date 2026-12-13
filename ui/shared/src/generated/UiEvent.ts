@@ -5,4 +5,4 @@ import type { SourceHealth } from "./SourceHealth";
 /**
  * Everything core pushes to the TV interface. Serialised as `{ "type": ..., ... }`.
  */
-export type UiEvent = { "type": "input", action: InputAction, } | { "type": "source_health", source_id: string, health: SourceHealth, };
+export type UiEvent = { "type": "input", action: InputAction, } | { "type": "source_health", source_id: string, health: SourceHealth, } | { "type": "playback", active: boolean, };

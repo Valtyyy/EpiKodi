@@ -1,20 +1,20 @@
 //! `MpvEngine`: libmpv driven by one dedicated thread (ARCHITECTURE §3, §5.1).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use libmpv2::events::{Event, PropertyData};
 use libmpv2::{Format, Mpv, mpv_end_file_reason, mpv_error};
-use om_core::{EndReason, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent};
-use tokio::sync::{broadcast, oneshot};
+use om_core::{EndReason, PlayTarget, PlayerCommand, PlayerEngine, PlayerError, PlayerEvent};
+use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::StartError;
 use crate::locale::check_c_numeric;
 use crate::options::{BUILTIN_SCRIPTS_OFF, CLOSED_OPTIONS, MpvOptions};
+use crate::render::{RenderClient, VideoOutput};
 
 /// `time-pos` changes on every frame; this keeps subscribers from lagging.
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
@@ -24,12 +24,22 @@ const OBS_TIME_POS: u64 = 1;
 const OBS_DURATION: u64 = 2;
 const OBS_PAUSE: u64 = 3;
 
-enum Msg {
+pub(crate) enum Msg {
     Command(PlayerCommand, oneshot::Sender<Result<(), PlayerError>>),
     Property(String, oneshot::Sender<Result<String, PlayerError>>),
     /// Sent by mpv's wakeup callback: events are waiting.
     Wakeup,
+    /// Sent by `VideoOutput` and `VideoRenderer` (`render.rs`).
+    Video(VideoSignal),
     Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VideoSignal {
+    OutputTaken,
+    OutputDropped,
+    RendererReady,
+    RendererDropped,
 }
 
 /// libmpv behind `PlayerEngine`. Only the `mpv` thread calls the client API:
@@ -37,6 +47,9 @@ enum Msg {
 pub struct MpvEngine {
     tx: mpsc::Sender<Msg>,
     events: broadcast::Sender<PlayerEvent>,
+    /// Until `video_output` takes it.
+    render_client: Mutex<Option<Arc<RenderClient>>>,
+    video_drawn: watch::Receiver<bool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -50,6 +63,7 @@ impl MpvEngine {
         let (tx, rx) = mpsc::channel();
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let (drawn_tx, video_drawn) = watch::channel(false);
         let wake = tx.clone();
         let thread_events = events.clone();
         let thread = std::thread::Builder::new()
@@ -58,9 +72,9 @@ impl MpvEngine {
                 let _stopped = StoppedOnExit(thread_events.clone());
                 let pending = Arc::new(AtomicBool::new(false));
                 match create(&options, wake, pending.clone()) {
-                    Ok(mpv) => {
-                        let _ = ready_tx.send(Ok(()));
-                        Worker::new(mpv, thread_events, pending).run(rx);
+                    Ok((mpv, render_client)) => {
+                        let _ = ready_tx.send(Ok(render_client));
+                        Worker::new(mpv, thread_events, pending, drawn_tx).run(rx);
                     }
                     Err(e) => {
                         let _ = ready_tx.send(Err(e));
@@ -70,9 +84,11 @@ impl MpvEngine {
             .map_err(|e| StartError::Thread(e.to_string()))?;
 
         match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok(render_client)) => Ok(Self {
                 tx,
                 events,
+                render_client: Mutex::new(Some(Arc::new(render_client))),
+                video_drawn,
                 thread: Some(thread),
             }),
             Ok(Err(e)) => {
@@ -97,6 +113,24 @@ impl MpvEngine {
             .map_err(|_| PlayerError::EngineStopped)?;
         answer.await.map_err(|_| PlayerError::EngineStopped)?
     }
+
+    /// The right to draw the video, for the video surface; `None` once taken.
+    /// From then on, a `Load` waits for the surface's renderer (see `VideoOutput`).
+    pub fn video_output(&self) -> Option<VideoOutput> {
+        let client = self
+            .render_client
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()?;
+        Some(VideoOutput::new(client, self.tx.clone()))
+    }
+
+    /// `true` while a renderer of the `VideoOutput` exists, i.e. while the
+    /// video is actually drawn. Stays `false` when the surface never got one
+    /// (no output taken, GL failure): a file then plays without video.
+    pub fn video_drawn(&self) -> watch::Receiver<bool> {
+        self.video_drawn.clone()
+    }
 }
 
 #[async_trait]
@@ -116,6 +150,14 @@ impl PlayerEngine for MpvEngine {
 
 impl Drop for MpvEngine {
     fn drop(&mut self) {
+        // Detach an untaken render client first, so that the `mpv` thread
+        // releases the last handle and the core goes down with it.
+        drop(
+            self.render_client
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take(),
+        );
         let _ = self.tx.send(Msg::Quit);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -137,7 +179,7 @@ fn create(
     options: &MpvOptions,
     wake: mpsc::Sender<Msg>,
     pending: Arc<AtomicBool>,
-) -> Result<Mpv, StartError> {
+) -> Result<(Mpv, RenderClient), StartError> {
     let mut rejected = None;
     let result = Mpv::with_initializer(|init| {
         let mut set = |key: &str, value: &str, optional: bool| match init.set_property(key, value) {
@@ -182,6 +224,9 @@ fn create(
         mpv.observe_property(name, format, id)
             .map_err(|e| StartError::Init(format!("{name} : {e}")))?;
     }
+    // Before the wakeup callback: returning an error once it is registered
+    // would drop `Mpv` with it still set (see `Worker::drop`).
+    let render_client = RenderClient::create(&mpv)?;
     // Called on an mpv thread: no client API call here, only wake ours up.
     // The flag coalesces bursts into a single message.
     mpv.set_wakeup_callback(move || {
@@ -189,7 +234,7 @@ fn create(
             let _ = wake.send(Msg::Wakeup);
         }
     });
-    Ok(mpv)
+    Ok((mpv, render_client))
 }
 
 impl Drop for Worker {
@@ -203,6 +248,11 @@ impl Drop for Worker {
         unsafe {
             libmpv2_sys::mpv_set_wakeup_callback(self.mpv.ctx.as_ptr(), None, std::ptr::null_mut());
         }
+        // `Mpv`'s drop only detaches this handle (`mpv_destroy`): while the
+        // renderer still holds its own, the core keeps running, so stop the
+        // file now. Without a renderer this is the last handle and the core
+        // shuts down.
+        let _ = self.mpv.command("stop", &[]);
     }
 }
 
@@ -225,16 +275,44 @@ struct Worker {
     pending: Arc<AtomicBool>,
     last_position: Option<f64>,
     last_sent: Option<(Instant, f64)>,
+    video: VideoGate,
+    /// Mirrors `video.renderer` for `MpvEngine::video_drawn`.
+    drawn: watch::Sender<bool>,
+    /// The latest `Load` received while the gate was closed.
+    deferred: Option<(PlayTarget, Option<f64>)>,
+}
+
+/// A `Load` waits while a video surface was promised (`VideoOutput` taken)
+/// and its render context does not exist yet: `loadfile` before the render
+/// context would leave the file without video (ADR-0002 rule 3).
+#[derive(Debug, Default)]
+struct VideoGate {
+    output: bool,
+    renderer: bool,
+}
+
+impl VideoGate {
+    fn closed(&self) -> bool {
+        self.output && !self.renderer
+    }
 }
 
 impl Worker {
-    fn new(mpv: Mpv, events: broadcast::Sender<PlayerEvent>, pending: Arc<AtomicBool>) -> Self {
+    fn new(
+        mpv: Mpv,
+        events: broadcast::Sender<PlayerEvent>,
+        pending: Arc<AtomicBool>,
+        drawn: watch::Sender<bool>,
+    ) -> Self {
         Self {
             mpv,
             events,
             pending,
             last_position: None,
             last_sent: None,
+            video: VideoGate::default(),
+            drawn,
+            deferred: None,
         }
     }
 
@@ -257,37 +335,83 @@ impl Worker {
                         return;
                     }
                 }
+                Msg::Video(signal) => self.video(signal),
                 Msg::Quit => return,
             }
         }
     }
 
-    fn apply(&self, command: PlayerCommand) -> Result<(), PlayerError> {
+    fn apply(&mut self, command: PlayerCommand) -> Result<(), PlayerError> {
         let mpv = &self.mpv;
         let result = match command {
-            PlayerCommand::Load { target, start_s } => {
-                // A property rather than `loadfile`'s per-file options: their
-                // position in the arguments changed in mpv 0.38 (new `index`),
-                // and Ubuntu 24.04 ships 0.37. Set on every load so a resume
-                // position never leaks to the next file.
-                let start = match start_s {
-                    Some(s) if s.is_finite() && s > 0.0 => s.to_string(),
-                    _ => "none".to_owned(),
-                };
-                mpv.set_property("start", start.as_str())
-                    .and_then(|()| mpv.command("loadfile", &[&target.to_mpv_arg(), "replace"]))
+            // Applied once the renderer exists (`video`).
+            PlayerCommand::Load { target, start_s } if self.video.closed() => {
+                self.deferred = Some((target, start_s));
+                Ok(())
             }
+            PlayerCommand::Load { target, start_s } => self.load(&target, start_s),
             PlayerCommand::SetPaused(paused) => mpv.set_property("pause", paused),
             PlayerCommand::Seek { position_s } => {
                 let position = finite(position_s)?.max(0.0);
                 mpv.command("seek", &[&position.to_string(), "absolute"])
             }
-            PlayerCommand::Stop => mpv.command("stop", &[]),
+            PlayerCommand::Stop => {
+                self.deferred = None;
+                mpv.command("stop", &[])
+            }
             PlayerCommand::SetVolume(volume) => {
                 mpv.set_property("volume", finite(volume)?.clamp(0.0, 100.0))
             }
         };
         result.map_err(|e| PlayerError::Command(e.to_string()))
+    }
+
+    fn load(&self, target: &PlayTarget, start_s: Option<f64>) -> libmpv2::Result<()> {
+        // A property rather than `loadfile`'s per-file options: their position
+        // in the arguments changed in mpv 0.38 (new `index`), and Ubuntu 24.04
+        // ships 0.37. Set on every load so a resume position never leaks to the
+        // next file.
+        let start = match start_s {
+            Some(s) if s.is_finite() && s > 0.0 => s.to_string(),
+            _ => "none".to_owned(),
+        };
+        self.mpv
+            .set_property("start", start.as_str())
+            .and_then(|()| {
+                self.mpv
+                    .command("loadfile", &[&target.to_mpv_arg(), "replace"])
+            })
+    }
+
+    fn video(&mut self, signal: VideoSignal) {
+        let was_closed = self.video.closed();
+        match signal {
+            VideoSignal::OutputTaken => self.video.output = true,
+            VideoSignal::OutputDropped => self.video.output = false,
+            VideoSignal::RendererReady => self.video.renderer = true,
+            VideoSignal::RendererDropped => self.video.renderer = false,
+        }
+        // Before the deferred load below: whoever sees its `FileLoaded` already
+        // knows whether the video is drawn.
+        let renderer = self.video.renderer;
+        self.drawn
+            .send_if_modified(|drawn| std::mem::replace(drawn, renderer) != renderer);
+        if !was_closed || self.video.closed() {
+            return;
+        }
+        let Some((target, start_s)) = self.deferred.take() else {
+            return;
+        };
+        if signal == VideoSignal::OutputDropped {
+            // The surface is gone without ever drawing: play without video
+            // rather than never.
+            self.publish(PlayerEvent::Error(
+                "surface vidéo indisponible : lecture sans image".into(),
+            ));
+        }
+        if let Err(e) = self.load(&target, start_s) {
+            self.publish(PlayerEvent::Error(format!("{target} : {e}")));
+        }
     }
 
     /// Empties mpv's event queue. Returns `false` once mpv shuts down.

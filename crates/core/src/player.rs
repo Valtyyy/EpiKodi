@@ -4,9 +4,12 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
+
+use crate::{UiBridge, UiEvent};
 
 /// What the engine may open: a local file or the loopback stream gateway.
 ///
@@ -138,9 +141,114 @@ pub trait PlayerEngine: Send + Sync {
     fn subscribe(&self) -> broadcast::Receiver<PlayerEvent>;
 }
 
+/// Tells the TV interface when a file is open *and* its video is drawn, so
+/// that it turns transparent over the video. `video_drawn` is the surface's
+/// renderer state: without it (no surface, GL failure, renderer gone) a file
+/// plays without video and the interface stays opaque, never showing through
+/// the transparent window. Runs until the engine is gone.
+pub async fn report_playback_activity(
+    mut events: broadcast::Receiver<PlayerEvent>,
+    mut video_drawn: watch::Receiver<bool>,
+    ui: Arc<dyn UiBridge>,
+) {
+    let mut file_open = false;
+    let mut active = false;
+    let mut drawn_open = true;
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Ok(PlayerEvent::FileLoaded) => file_open = true,
+                Ok(PlayerEvent::EndFile(_) | PlayerEvent::Stopped) => file_open = false,
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            // A closed channel keeps its last value: stop polling it.
+            changed = video_drawn.changed(), if drawn_open => drawn_open = changed.is_ok(),
+        }
+        let now = file_open && *video_drawn.borrow_and_update();
+        if now != active {
+            active = now;
+            ui.send(UiEvent::Playback { active });
+        }
+    }
+    if active {
+        ui.send(UiEvent::Playback { active: false });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::RecordingUiBridge;
+
+    #[tokio::test]
+    async fn playback_activity_follows_the_open_file() {
+        let (tx, rx) = broadcast::channel(16);
+        let (_drawn, drawn_rx) = watch::channel(true);
+        let ui = Arc::new(RecordingUiBridge::default());
+        let relay = tokio::spawn(report_playback_activity(rx, drawn_rx, ui.clone()));
+        for event in [
+            PlayerEvent::FileLoaded,
+            PlayerEvent::Position(1.0),
+            PlayerEvent::EndFile(EndReason::Eof),
+            PlayerEvent::EndFile(EndReason::Stop),
+            PlayerEvent::FileLoaded,
+            PlayerEvent::FileLoaded,
+            PlayerEvent::Stopped,
+        ] {
+            tx.send(event).unwrap();
+        }
+        drop(tx);
+        relay.await.unwrap();
+        assert_eq!(
+            ui.events(),
+            vec![
+                UiEvent::Playback { active: true },
+                UiEvent::Playback { active: false },
+                UiEvent::Playback { active: true },
+                UiEvent::Playback { active: false },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn without_drawn_video_the_interface_stays_opaque() {
+        let (tx, rx) = broadcast::channel(16);
+        let (_drawn, drawn_rx) = watch::channel(false);
+        let ui = Arc::new(RecordingUiBridge::default());
+        let relay = tokio::spawn(report_playback_activity(rx, drawn_rx, ui.clone()));
+        tx.send(PlayerEvent::FileLoaded).unwrap();
+        tx.send(PlayerEvent::EndFile(EndReason::Eof)).unwrap();
+        drop(tx);
+        relay.await.unwrap();
+        assert_eq!(ui.events(), vec![]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn playback_activity_follows_the_renderer_during_a_file() {
+        let (tx, rx) = broadcast::channel(16);
+        let (drawn, drawn_rx) = watch::channel(false);
+        let ui = Arc::new(RecordingUiBridge::default());
+        let relay = tokio::spawn(report_playback_activity(rx, drawn_rx, ui.clone()));
+        let settle = || tokio::time::sleep(std::time::Duration::from_millis(20));
+
+        tx.send(PlayerEvent::FileLoaded).unwrap();
+        settle().await;
+        drawn.send(true).unwrap();
+        settle().await;
+        drawn.send(false).unwrap();
+        settle().await;
+        drop(drawn);
+        drop(tx);
+        relay.await.unwrap();
+        assert_eq!(
+            ui.events(),
+            vec![
+                UiEvent::Playback { active: true },
+                UiEvent::Playback { active: false },
+            ]
+        );
+    }
 
     #[test]
     fn file_target_must_be_absolute() {
