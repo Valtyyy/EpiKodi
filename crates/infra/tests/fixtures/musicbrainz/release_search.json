@@ -1,0 +1,73 @@
+{
+  "created": "2026-12-13T09:12:41.208Z",
+  "count": 2,
+  "offset": 0,
+  "releases": [
+    {
+      "id": "f290f0e4-ab6c-4d7a-9e5b-7f3e2d1c0a11",
+      "score": 100,
+      "status-id": "4e304316-386d-3409-af2e-78857eec5cfe",
+      "count": 1,
+      "title": "Discovery",
+      "status": "Official",
+      "packaging": "Jewel Case",
+      "text-representation": { "language": "eng", "script": "Latn" },
+      "artist-credit": [
+        {
+          "name": "Daft Punk",
+          "artist": {
+            "id": "056e4f3e-d505-4dad-8ec1-d04f521cbb56",
+            "name": "Daft Punk",
+            "sort-name": "Daft Punk"
+          }
+        }
+      ],
+      "release-group": {
+        "id": "48117b82-5a4e-3d6f-a8c9-0e1f2a3b4c5d",
+        "type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+        "primary-type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+        "title": "Discovery",
+        "primary-type": "Album"
+      },
+      "date": "2001-03-12",
+      "country": "FR",
+      "release-events": [
+        {
+          "date": "2001-03-12",
+          "area": {
+            "id": "08310658-51eb-3801-80de-5a0739207115",
+            "name": "France",
+            "sort-name": "France"
+          }
+        }
+      ],
+      "track-count": 14,
+      "media": [{ "format": "CD", "disc-count": 0, "track-count": 14 }]
+    },
+    {
+      "id": "0a9b8c7d-6e5f-4a3b-8c2d-1e0f9a8b7c6d",
+      "score": 87,
+      "title": "Discovery",
+      "status": "Official",
+      "artist-credit": [
+        {
+          "name": "ダフト・パンク",
+          "joinphrase": "",
+          "artist": {
+            "id": "056e4f3e-d505-4dad-8ec1-d04f521cbb56",
+            "name": "Daft Punk",
+            "sort-name": "Daft Punk"
+          }
+        }
+      ],
+      "release-group": {
+        "id": "48117b82-5a4e-3d6f-a8c9-0e1f2a3b4c5d",
+        "title": "Discovery",
+        "primary-type": "Album"
+      },
+      "date": "2001",
+      "country": "JP",
+      "track-count": 15
+    }
+  ]
+}

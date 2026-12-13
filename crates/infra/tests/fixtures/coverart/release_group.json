@@ -1,0 +1,20 @@
+{
+  "images": [
+    {
+      "approved": true,
+      "back": false,
+      "comment": "",
+      "edit": 21984001,
+      "front": true,
+      "id": 7010000001,
+      "image": "https://coverartarchive.org/release/f290f0e4-ab6c-4d7a-9e5b-7f3e2d1c0a11/7010000001.jpg",
+      "thumbnails": {
+        "250": "https://coverartarchive.org/release/f290f0e4-ab6c-4d7a-9e5b-7f3e2d1c0a11/7010000001-250.jpg",
+        "small": "https://coverartarchive.org/release/f290f0e4-ab6c-4d7a-9e5b-7f3e2d1c0a11/7010000001-250.jpg",
+        "large": "https://coverartarchive.org/release/f290f0e4-ab6c-4d7a-9e5b-7f3e2d1c0a11/7010000001-500.jpg"
+      },
+      "types": ["Front"]
+    }
+  ],
+  "release": "https://musicbrainz.org/release-group/48117b82-5a4e-3d6f-a8c9-0e1f2a3b4c5d"
+}

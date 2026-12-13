@@ -1,8 +1,12 @@
 //! Metadata provider port (ARCHITECTURE §4, "Enrichissement et cache").
 //!
 //! The port only fetches and describes; it never downloads artwork (images are
-//! plain URLs, stored by the artwork store) and never retries (the persistent
-//! enrichment queue does, using `MetadataError::is_retryable`).
+//! plain URLs, stored by the artwork store). Retries across restarts belong to
+//! the persistent enrichment queue, using `MetadataError::is_retryable`; an
+//! adapter may still absorb a short outage itself (MusicBrainz does).
+//!
+//! `MetadataError` is shared with `MusicMetadataProvider`, so the queue treats
+//! both providers the same way.
 
 use async_trait::async_trait;
 
@@ -116,23 +120,23 @@ pub struct SeasonDetails {
 /// queue can tell "stop until the user acts" from "retry later".
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MetadataError {
-    /// No key configured: the feature is off, the rest of the product works (C7).
+    /// No key configured (TMDB only): the feature is off, the rest of the product works (C7).
     #[error("Enrichissement désactivé : aucune clé TMDB n'est configurée")]
     Disabled,
     #[error("La clé TMDB est refusée : vérifiez-la dans les réglages")]
     InvalidKey,
     /// Offline, DNS failure, timeout, connection reset.
-    #[error("TMDB est injoignable : {0}")]
+    #[error("Le fournisseur de métadonnées est injoignable : {0}")]
     Unreachable(String),
-    #[error("TMDB limite le nombre de requêtes, nouvel essai plus tard")]
+    #[error("Le fournisseur de métadonnées limite le nombre de requêtes, nouvel essai plus tard")]
     RateLimited { retry_after_secs: Option<u64> },
     #[error("Introuvable chez le fournisseur de métadonnées")]
     NotFound,
     /// The provider answered with a 5xx.
-    #[error("TMDB est en panne (HTTP {0})")]
+    #[error("Le fournisseur de métadonnées est en panne (HTTP {0})")]
     Server(u16),
     /// Unexpected status or unparsable body: retrying will not help.
-    #[error("Réponse inattendue de TMDB : {0}")]
+    #[error("Réponse inattendue du fournisseur de métadonnées : {0}")]
     Malformed(String),
     /// The key could not be read from the keyring.
     #[error("Clé TMDB illisible : {0}")]

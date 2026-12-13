@@ -1,0 +1,64 @@
+{
+  "id": "f290f0e4-ab6c-4d7a-9e5b-7f3e2d1c0a11",
+  "title": "Discovery",
+  "status": "Official",
+  "date": "2001-03-12",
+  "country": "FR",
+  "artist-credit": [
+    {
+      "name": "Daft Punk",
+      "joinphrase": "",
+      "artist": {
+        "id": "056e4f3e-d505-4dad-8ec1-d04f521cbb56",
+        "name": "Daft Punk",
+        "sort-name": "Daft Punk"
+      }
+    }
+  ],
+  "release-group": {
+    "id": "48117b82-5a4e-3d6f-a8c9-0e1f2a3b4c5d",
+    "title": "Discovery",
+    "primary-type": "Album"
+  },
+  "media": [
+    {
+      "position": 1,
+      "format": "CD",
+      "track-count": 3,
+      "tracks": [
+        {
+          "id": "11111111-aaaa-4bbb-8ccc-000000000003",
+          "position": 3,
+          "number": "3",
+          "title": "Digital Love",
+          "length": 301000,
+          "recording": {
+            "id": "22222222-aaaa-4bbb-8ccc-000000000003",
+            "title": "Digital Love",
+            "length": 301000
+          }
+        },
+        {
+          "id": "11111111-aaaa-4bbb-8ccc-000000000001",
+          "position": 1,
+          "number": "1",
+          "title": "One More Time",
+          "length": 320357,
+          "recording": {
+            "id": "22222222-aaaa-4bbb-8ccc-000000000001",
+            "title": "One More Time",
+            "length": 320357
+          }
+        },
+        {
+          "id": "11111111-aaaa-4bbb-8ccc-000000000002",
+          "position": 2,
+          "number": "2",
+          "title": "Aerodynamic",
+          "length": null,
+          "recording": { "id": "22222222-aaaa-4bbb-8ccc-000000000002", "title": "Aerodynamic" }
+        }
+      ]
+    }
+  ]
+}

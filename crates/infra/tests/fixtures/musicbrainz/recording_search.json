@@ -1,0 +1,51 @@
+{
+  "created": "2026-12-13T09:14:02.511Z",
+  "count": 1,
+  "offset": 0,
+  "recordings": [
+    {
+      "id": "22222222-aaaa-4bbb-8ccc-000000000001",
+      "score": 100,
+      "title": "One More Time",
+      "length": 320357,
+      "video": null,
+      "artist-credit": [
+        {
+          "name": "Daft Punk",
+          "joinphrase": " feat. ",
+          "artist": {
+            "id": "056e4f3e-d505-4dad-8ec1-d04f521cbb56",
+            "name": "Daft Punk",
+            "sort-name": "Daft Punk"
+          }
+        },
+        {
+          "name": "Romanthony",
+          "artist": {
+            "id": "33333333-aaaa-4bbb-8ccc-000000000009",
+            "name": "Romanthony",
+            "sort-name": "Romanthony"
+          }
+        }
+      ],
+      "first-release-date": "2000-11-13",
+      "releases": [
+        {
+          "id": "5c5c5c5c-1111-4222-8333-444444444444",
+          "title": "One More Time (single)",
+          "date": "2000-11-13",
+          "release-group": {
+            "id": "66666666-1111-4222-8333-555555555555",
+            "title": "One More Time"
+          }
+        },
+        {
+          "id": "f290f0e4-ab6c-4d7a-9e5b-7f3e2d1c0a11",
+          "title": "Discovery",
+          "date": "2001-03-12",
+          "release-group": { "id": "48117b82-5a4e-3d6f-a8c9-0e1f2a3b4c5d", "title": "Discovery" }
+        }
+      ]
+    }
+  ]
+}
