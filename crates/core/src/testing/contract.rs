@@ -5,9 +5,18 @@
 //! Use [`crate::repository_contract_tests!`] with an `async fn(Arc<ManualClock>) -> Repositories`
 //! that returns a fresh, empty set on each call.
 
+mod library;
+
 use std::sync::Arc;
 
 use serde_json::json;
+
+pub use library::{
+    applied_metadata_is_read_back_and_locks_are_respected,
+    attach_creates_works_with_their_parents_and_jobs,
+    attach_reuses_works_by_key_and_leaves_locked_ones, candidates_are_kept_per_provider,
+    series_episodes_and_albums_are_enriched, the_queue_claims_due_jobs_and_records_outcomes,
+};
 
 use super::ManualClock;
 use crate::repository::{CONFLICT, NOT_FOUND};
@@ -37,6 +46,12 @@ macro_rules! repository_contract_tests {
             devices_lifecycle,
             devices_reject_duplicate_id_or_token,
             extensions_lifecycle_and_cascade,
+            attach_creates_works_with_their_parents_and_jobs,
+            attach_reuses_works_by_key_and_leaves_locked_ones,
+            applied_metadata_is_read_back_and_locks_are_respected,
+            series_episodes_and_albums_are_enriched,
+            candidates_are_kept_per_provider,
+            the_queue_claims_due_jobs_and_records_outcomes,
         );
     };
     (@cases $factory:path; $($case:ident),* $(,)?) => {

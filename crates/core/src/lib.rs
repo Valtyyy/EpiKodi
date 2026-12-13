@@ -4,9 +4,11 @@ pub mod artwork;
 pub mod audio_tags;
 pub mod clock;
 pub mod credentials;
+pub mod enrichment;
 pub mod error;
 pub mod events;
 pub mod input;
+pub mod library;
 pub mod metadata;
 pub mod music_metadata;
 pub mod ping;
@@ -33,9 +35,11 @@ pub use artwork::{
 pub use audio_tags::{AudioTagReader, AudioTags, is_audio};
 pub use clock::Clock;
 pub use credentials::{CredentialRef, CredentialStore, InvalidCredentialRef};
+pub use enrichment::EnrichmentService;
 pub use error::AppError;
 pub use events::{AppEvent, EventBus};
 pub use input::{InputAction, InputService};
+pub use library::{LibraryService, RecognitionReport};
 pub use metadata::{
     CastMember, EpisodeDetails, Genre, MetadataError, MetadataProvider, MovieDetails, MovieSummary,
     ProviderId, SeasonDetails, SeasonSummary, SeriesDetails, SeriesSummary,
@@ -53,10 +57,14 @@ pub use recognition::{
     DEFAULT_REVIEW_THRESHOLD, Guess, Recognition, is_video, recognize, year_from_unix_ms,
 };
 pub use repository::{
-    DeviceRepository, ExtensionRecord, ExtensionRepository, ExtensionStatus, MediaFile, MediaItem,
-    MediaKind, MediaRepository, NewDevice, NewExtension, NewMediaFile, NewMediaItem, NewSource,
-    PairedDevice, PlaybackProgress, ProgressRepository, Repositories, Source, SourceKind,
-    SourceRepository, SourceUpdate,
+    AlbumMetadata, AlbumRow, ArtistRow, ArtworkOwner, ArtworkRow, Attached, DeviceRepository,
+    EnrichmentJob, EnrichmentRepository, EpisodeMetadata, ExtensionRecord, ExtensionRepository,
+    ExtensionStatus, JobOutcome, JobStatus, LibraryRepository, MatchCandidate, MediaFile,
+    MediaItem, MediaKind, MediaRepository, MovieMetadata, NewArtwork, NewCandidate, NewCredit,
+    NewDevice, NewExtension, NewMediaFile, NewMediaItem, NewParent, NewSource, NewWork,
+    NewWorkKind, PARKED_AT_MS, PairedDevice, PlaybackProgress, ProgressRepository, Provider,
+    Repositories, SeasonRow, SeriesMetadata, SeriesRow, Source, SourceKind, SourceRepository,
+    SourceUpdate, Work, WorkKind,
 };
 pub use scan::{ScanChange, ScanError, ScanPlan, ScanReport, ScanService};
 pub use secrets::{

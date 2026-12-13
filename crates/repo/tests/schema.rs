@@ -26,6 +26,7 @@ const LIBRARY_TABLES: &[&str] = &[
     "extension",
     "media_fts",
     "audio_tags",
+    "match_key",
 ];
 
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -34,6 +35,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0004", include_str!("../migrations/0004_paired_device.sql")),
     ("0005", include_str!("../migrations/0005_media_fts.sql")),
     ("0006", include_str!("../migrations/0006_audio_tags.sql")),
+    ("0007", include_str!("../migrations/0007_match_key.sql")),
 ];
 
 async fn insert_source(pool: &SqlitePool, id: &str) {
@@ -100,7 +102,7 @@ async fn migrations_apply_on_an_empty_database_and_are_versioned() {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
 
     for table in LIBRARY_TABLES {
         let found: i64 = sqlx::query_scalar(

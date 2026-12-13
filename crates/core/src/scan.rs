@@ -22,9 +22,9 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::repository::{CONFLICT, NOT_FOUND};
 use crate::{
-    AppError, AudioTagReader, AudioTags, Clock, EntryRef, MediaFile, MediaRepository, NewMediaFile,
-    SettingsView, SourceEntry, SourceError, SourceHealth, SourceProvider, SourceRegistry,
-    SourceRepository, is_audio,
+    AppError, AudioTagReader, AudioTags, Clock, EntryRef, LibraryService, MediaFile,
+    MediaRepository, NewMediaFile, SettingsView, SourceEntry, SourceError, SourceHealth,
+    SourceProvider, SourceRegistry, SourceRepository, is_audio,
 };
 
 /// Files written per transaction: bounds how long the write lock is held.
@@ -83,6 +83,9 @@ pub struct ScanReport {
     /// Files of the source deleted because their grace period ended.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub purged: u64,
+    /// Files attached to a recognized work by this scan.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub recognized: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -126,6 +129,7 @@ struct Inner {
     settings: SettingsView,
     clock: Arc<dyn Clock>,
     tags: Arc<dyn AudioTagReader>,
+    library: LibraryService,
     /// Sources with a `rescan` in progress.
     running: Mutex<BTreeSet<String>>,
 }
@@ -185,6 +189,7 @@ impl ScanService {
         settings: SettingsView,
         clock: Arc<dyn Clock>,
         tags: Arc<dyn AudioTagReader>,
+        library: LibraryService,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -194,6 +199,7 @@ impl ScanService {
                 settings,
                 clock,
                 tags,
+                library,
                 running: Mutex::new(BTreeSet::new()),
             }),
         }
@@ -323,6 +329,13 @@ impl ScanService {
     /// written: a failure halfway leaves no file wrongly marked missing, and
     /// the next scan completes the rest. They are marked in batches too; a
     /// failure there leaves only truly missing files marked.
+    ///
+    /// Last, the files without a work, and the modified ones, are recognized
+    /// and attached to their works (`LibraryService`), offline. The scan is
+    /// written by then: a failure there is logged, not returned, and the next
+    /// scan picks up the files still without a work. A modified file keeps
+    /// its former work until it changes again: that it was modified is not
+    /// stored.
     pub async fn apply(&self, plan: ScanPlan) -> Result<ScanReport, ScanError> {
         let ScanPlan {
             source_id,
@@ -350,6 +363,7 @@ impl ScanService {
         };
         let mut upserts = Vec::with_capacity(changes.len());
         let mut missing = Vec::new();
+        let mut modified = BTreeSet::new();
         for (index, change) in changes.into_iter().enumerate() {
             let (id, entry) = match change {
                 ScanChange::Added(entry) => {
@@ -358,6 +372,7 @@ impl ScanService {
                 }
                 ScanChange::Modified { file_id, entry } => {
                     report.modified += 1;
+                    modified.insert(file_id.clone());
                     (file_id, entry)
                 }
                 ScanChange::Unchanged { file_id, entry } => {
@@ -400,6 +415,15 @@ impl ScanService {
                 .mark_scanned(&source_id)
                 .await
                 .map_err(ScanError::Storage)?;
+        }
+        match self
+            .inner
+            .library
+            .recognize_source(&source_id, generation, &modified)
+            .await
+        {
+            Ok(recognized) => report.recognized = recognized.attached,
+            Err(e) => eprintln!("scan: recognition of source {source_id} failed: {e}"),
         }
         Ok(report)
     }
@@ -556,6 +580,15 @@ mod tests {
         }
     }
 
+    fn library(repos: &Repositories, clock: &Arc<ManualClock>) -> LibraryService {
+        LibraryService::new(
+            repos.media.clone(),
+            repos.library.clone(),
+            clock.clone(),
+            EventBus::new(),
+        )
+    }
+
     async fn fixture() -> Fixture {
         let clock = Arc::new(ManualClock::new(START_MS));
         let memory = MemoryRepositories::new(clock.clone());
@@ -587,6 +620,7 @@ mod tests {
             SettingsView::fixed(settings()),
             clock.clone(),
             tags.clone(),
+            library(&repos, &clock),
         );
         Fixture {
             scan,
@@ -1057,6 +1091,7 @@ mod tests {
             SettingsView::fixed(settings()),
             f.clock.clone(),
             f.tags.clone(),
+            library(&f.repos, &f.clock),
         );
         f.disk.put("a.mkv", b"a", 1);
         let report = scan.rescan("disk").await.unwrap();

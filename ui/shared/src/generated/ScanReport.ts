@@ -7,4 +7,8 @@ export type ScanReport = { generation: number, added: number, modified: number, 
 /**
  * Files of the source deleted because their grace period ended.
  */
-purged: number, };
+purged: number, 
+/**
+ * Files attached to a recognized work by this scan.
+ */
+recognized: number, };

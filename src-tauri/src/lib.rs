@@ -5,7 +5,7 @@ mod ui_bridge;
 #[cfg(target_os = "linux")]
 mod video_surface;
 
-use om_core::{ScanService, SettingsService, SourceRegistry};
+use om_core::{EnrichmentService, ScanService, SettingsService, SourceRegistry};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// Smallest inner size the window can be resized to, in logical pixels.
@@ -30,6 +30,9 @@ pub fn run() {
             );
             // Startup and periodic scans (`library.scan_on_startup`, `scan_interval_min`).
             tauri::async_runtime::spawn(app.state::<ScanService>().inner().clone().run_periodic());
+            // Enrichment queue: resumes the jobs of the previous run, then
+            // follows scans, key changes and the network (§4).
+            tauri::async_runtime::spawn(app.state::<EnrichmentService>().inner().clone().run());
 
             let mut view = app.state::<SettingsService>().view();
             let window =
@@ -76,8 +79,17 @@ pub fn run() {
             commands::sources::delete_source,
             commands::window::toggle_fullscreen,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // No new job starts once the app quits; one cut short is
+            // recovered at the next start.
+            if let tauri::RunEvent::Exit = event
+                && let Some(enrichment) = app.try_state::<EnrichmentService>()
+            {
+                enrichment.shutdown();
+            }
+        });
 }
 
 fn show_video<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, video: bootstrap::Video) {

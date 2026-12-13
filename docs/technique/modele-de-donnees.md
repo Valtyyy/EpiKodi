@@ -17,6 +17,7 @@ Dictionnaire des champs de la base SQLite. Vue d'ensemble et diagramme : [ARCHIT
 | `0004_paired_device.sql` | Téléphones appairés |
 | `0005_media_fts.sql` | Recherche plein texte `media_fts` |
 | `0006_audio_tags.sql` | Tags audio lus par le scan |
+| `0007_match_key.sql` | Clés de reconnaissance (dédoublonnage des œuvres au rescan) |
 
 ## Conventions
 
@@ -193,10 +194,27 @@ File persistante : elle survit à un redémarrage et reprend au retour du résea
 | `status` | TEXT | `pending`, `running`, `done`, `failed` | |
 | `attempts` | INTEGER | ≥ 0 | Essais effectués |
 | `next_attempt_at` | INTEGER | non nul | Prochain essai (délai croissant) |
-| `last_error` | TEXT | nullable | Dernier message d'erreur, sans secret |
+| `last_error` | TEXT | nullable | Dernier code d'erreur (`metadata_unreachable`…), sans secret |
 | `created_at`, `updated_at` | INTEGER | non nul | |
 
 Index `(status, next_attempt_at)` : sélection des tâches dues.
+
+- Identifiant : `job:<media_item_id>:<provider>`. La tâche est créée avec son œuvre, dans la même transaction.
+- **En attente** (`parked`) : `pending` avec `next_attempt_at` = 2^63 − 1 (`om_core::PARKED_AT_MS`). Une tâche TMDB y passe sans clé ou avec une clé refusée, sans compter d'essai ; elle en sort quand une clé est enregistrée ou au démarrage.
+- `attempts` compte les essais qui ont atteint le fournisseur. Les délais et la reprise sont décrits dans [ARCHITECTURE.md §4](../../ARCHITECTURE.md#enrichissement-et-cache).
+
+### `match_key`
+
+Clés de reconnaissance : un rescan retrouve une œuvre, une série, un artiste ou un album par ce que la reconnaissance a lu, pas par son titre affiché, que l'enrichissement réécrit.
+
+| Champ | Type | Contrainte | Rôle |
+|---|---|---|---|
+| `key` | TEXT | PK | Clé préfixée par son type : `movie:alien:1979`, `series:doctor who:2005`, `episode:<clé série>:1:2`, `artist:daft punk`, `album:<clé artiste>:discovery`, `track:<clé album>:1:3:digital love` |
+| `media_item_id`, `series_id`, `artist_id`, `album_id` | TEXT | FK, cascade ; exactement une renseignée | Ligne désignée |
+
+- Normalisation (`om_core::library::keys`) : minuscules, mots alphanumériques séparés par une espace. Les accents sont conservés.
+- La clé primaire rend un doublon impossible, même si deux scans écrivent en même temps.
+- Quand deux séries reconnues sous des noms différents reçoivent le même identifiant TMDB, la clé de la seconde est reportée sur la première.
 
 ### `artwork`
 

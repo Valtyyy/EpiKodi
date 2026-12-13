@@ -26,5 +26,6 @@ export function scanReportText(name: string, r: ScanReport): string {
   if (r.restored > 0) parts.push(`${r.restored} retrouvé(s)`);
   parts.push(`${r.marked_missing} absent(s)`);
   if (r.purged > 0) parts.push(`${r.purged} retiré(s)`);
+  if (r.recognized > 0) parts.push(`${r.recognized} reconnu(s)`);
   return `Analyse de ${name} terminée : ${parts.join(", ")}.`;
 }

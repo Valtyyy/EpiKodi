@@ -218,12 +218,15 @@ flowchart LR
     Playback --> Progress{{ProgressRepository}}
     Playback --> Registry[SourceRegistry]
     Library[LibraryService] --> Media{{MediaRepository}}
+    Library --> Works{{LibraryRepository}}
     Library --> Progress
     Scan[ScanService] --> Registry
     Scan --> Media
-    Metadata[MetadataService] --> Media
-    Metadata --> Providers{{MetadataProvider}}
-    Metadata --> Art{{ArtworkStore}}
+    Scan --> Library
+    Enrichment[EnrichmentService] --> Works
+    Enrichment --> Jobs{{EnrichmentRepository}}
+    Enrichment --> Providers{{MetadataProvider}}
+    Enrichment --> Art{{ArtworkStore}}
     Sources[SourceService] --> Registry
     Sources --> Credentials{{CredentialStore}}
     Sources --> Factory{{SourceProviderFactory}}
@@ -244,9 +247,9 @@ Hexagones : ports. `SourceRegistry` découple la médiathèque des extensions : 
 
 | Port | Implémentation réelle | Faux pour les tests |
 |---|---|---|
-| `MediaRepository`, `SourceRepository`, `ProgressRepository`, `DeviceRepository`, `ExtensionRepository`, `SettingsRepository` | SQLite via `sqlx` (`om-repo`) | `MemoryRepositories` (état partagé) ; la même suite de contrat tourne aussi sur SQLite `:memory:` ([ADR-0009](docs/adr/0009-persistance-dans-om-repo.md)) |
+| `MediaRepository`, `LibraryRepository`, `EnrichmentRepository`, `SourceRepository`, `ProgressRepository`, `DeviceRepository`, `ExtensionRepository`, `SettingsRepository` | SQLite via `sqlx` (`om-repo`) | `MemoryRepositories` (état partagé) ; la même suite de contrat tourne aussi sur SQLite `:memory:` ([ADR-0009](docs/adr/0009-persistance-dans-om-repo.md)) |
 | `SourceProvider` | Dossier local, SMB, extension | Arborescence en mémoire avec pannes programmables |
-| `MetadataProvider` | TMDB, MusicBrainz + Cover Art Archive | Réponses enregistrées |
+| `MetadataProvider`, `MusicMetadataProvider` | TMDB, MusicBrainz + Cover Art Archive (`OfflineMetadataProvider` si le client HTTP ne peut être créé) | Réponses enregistrées |
 | `AudioTagReader` | `lofty`, sur le pool `spawn_blocking` borné, via `SourceProvider::read_at` (local comme SMB) | Tags programmés par chemin |
 | `ArtworkStore` | Fichiers dans le répertoire de données | En mémoire |
 | `SecretStore` | Secret Service (`keyring`) | En mémoire |
@@ -343,7 +346,7 @@ Le `ScanService` (`crates/core/src/scan.rs`) sépare la lecture de l'écriture :
 
 - **`scan(source)`** ne fait que lire. Il compare le parcours à la base et renvoie un `ScanPlan`, la liste des changements : ajouté, modifié, inchangé, revenu, absent. Toute erreur de parcours renvoie `Err` et rien n'est écrit. Une source déjà `Unreachable` dans le registre n'est pas parcourue. Un nom `Unsupported` est ignoré. Un dossier `Unlisted` ne produit aucun « absent » sous lui.
 - **Tags audio.** Pendant `scan`, les fichiers audio ajoutés, modifiés ou revenus (reconnus à leur extension) passent par l'`AudioTagReader`, quelques-uns à la fois (`library.scan_parallelism`). Un fichier inchangé n'est relu que s'il n'a pas encore de tags enregistrés. Le plan porte, par chemin, les tags du fichier complétés champ par champ par l'arborescence `Artiste/Album/01 - Titre`, et `apply` les enregistre avec le fichier (table `audio_tags`), dans la même transaction. Un artiste tagué sans artiste d'album sert aussi d'artiste d'album, avant tout nom de dossier. Un fichier sans tag ou illisible garde ce que disent ses dossiers. Un fichier lent une fois n'a pas de tags enregistrés et sera relu au scan suivant. Aucun des deux n'interrompt le scan. Seule une panne l'interrompt, comme un parcours, sans rien écrire (C6) : des délais dépassés répétés ouvrent le coupe-circuit et deviennent une panne. Des tags enregistrés sont effacés si le fichier change sans être relu. La reconnaissance (EPIC 06) les transformera en pistes.
-- **`apply(plan)`** écrit. Il passe la source de la génération du plan à la suivante en une seule opération (comparer et incrémenter) : un plan refusé parce qu'un autre scan a été appliqué entre-temps ne consomme aucune génération. Il écrit ensuite les fichiers vus par lots de 500 (une transaction par lot), puis seulement marque les absents par leurs identifiants, par lots aussi. Un échec en cours de route ne marque donc aucun fichier absent à tort. `last_scan_at` n'est mis à jour que si le parcours était complet (aucun dossier `Unlisted`).
+- **`apply(plan)`** écrit. Il passe la source de la génération du plan à la suivante en une seule opération (comparer et incrémenter) : un plan refusé parce qu'un autre scan a été appliqué entre-temps ne consomme aucune génération. Il écrit ensuite les fichiers vus par lots de 500 (une transaction par lot), puis seulement marque les absents par leurs identifiants, par lots aussi. Un échec en cours de route ne marque donc aucun fichier absent à tort. `last_scan_at` n'est mis à jour que si le parcours était complet (aucun dossier `Unlisted`). En dernier, `apply` lance la reconnaissance des fichiers de la source (ci-dessous). Le scan est alors écrit : un échec de la reconnaissance est journalisé sans faire échouer le scan, et le scan suivant reprend les fichiers toujours sans œuvre. Un fichier modifié garde alors son œuvre précédente jusqu'à sa prochaine modification : la modification n'est pas enregistrée.
 - **`rescan(source)`** enchaîne scan, application et purge de cette source, une seule fois à la fois par source. Un échec de la purge est journalisé sans masquer le rapport du scan déjà écrit. C'est le déclenchement manuel (commande `rescan_source`). `run_periodic` le lance sur toutes les sources au démarrage puis à intervalle régulier.
 - **Purge.** Supprime les fichiers d'une source absents depuis plus de `library.purge_grace_days`. Elle est limitée à la source scannée : purger une autre source pourrait supprimer un fichier que son scan en cours s'apprête à marquer comme revenu. L'œuvre, sa progression et ses favoris restent : un fichier revenu avant la purge garde son identifiant et son lien vers l'œuvre.
 
@@ -384,11 +387,41 @@ Score par règle, fixe, sans valeur de probabilité :
 
 Le seuil « à vérifier » par défaut est `DEFAULT_REVIEW_THRESHOLD` (0,6). `Recognition::needs_review` le reçoit en paramètre : le réglage du seuil (§9, Métadonnées) le remplacera. Le corpus est dans `crates/core/src/recognition/fixtures/` (`normalize`, `movies`, `episodes`, `music`, `other`). Il est embarqué à la compilation (`include_str!`) et lu par `serde-saphyr`, une dépendance de test uniquement. Un échec liste tous les cas en erreur.
 
+**Création des œuvres.** `LibraryService::recognize_source` (`crates/core/src/library.rs`) s'exécute à la fin de chaque `apply`, donc à chaque scan manuel, au démarrage ou périodique. Il ne demande ni réseau ni clé.
+
+- **Fichiers traités.** Les fichiers présents sans œuvre, et les fichiers modifiés (leurs tags ont pu changer). Les autres fichiers (`.nfo`, `.srt`, images) restent sans œuvre.
+- **Œuvres créées.** Un film (titre, année) ; un épisode avec sa série et sa saison ; une piste avec son artiste, l'artiste de l'album et l'album. Le fichier est rattaché à l'œuvre (`media_file.media_item_id`), et `match_confidence` reçoit le score. Sous le seuil, l'œuvre est « à vérifier » (`MediaItem::needs_review`).
+- **Sans doublon.** Chaque œuvre, série, artiste et album porte une clé de reconnaissance (table `match_key`, `library::keys`) : nom normalisé (minuscules, mots alphanumériques), année, numéros. Un rescan, une deuxième copie d'un film ou un nouvel épisode retrouvent la même ligne. La clé vient de ce qui a été reconnu, pas du titre affiché : l'enrichissement peut renommer « Doctor.Who » sans casser le rescan suivant. Une piste sans album, ou un titre illisible, reçoit une clé propre à son fichier : rien ne permet de la rapprocher d'une autre.
+- **Corrections protégées.** Un fichier dont l'œuvre a `match_locked` n'est jamais rattaché ailleurs.
+- **Atomicité.** `LibraryRepository::attach_works` crée œuvres, parents, liens et tâches d'enrichissement dans une même transaction, par lots de 200. Une œuvre ne peut donc pas exister sans sa tâche.
+
 ### Enrichissement et cache
 
-- File persistante en base : elle survit à un redémarrage et se relance au retour du réseau.
+- File persistante en base (`enrichment_job`) : elle survit à un redémarrage et se relance au retour du réseau.
 - Limitation par fournisseur (MusicBrainz : 1 requête/s et `User-Agent` identifiant, selon ses conditions), plus une reprise avec délai croissant.
 - Recherche, classement des candidats, puis application au-dessus du seuil de confiance. Sinon, les candidats sont conservés pour la **correction manuelle**, qui ne relance pas de requête.
+
+**Exécuteur.** `EnrichmentService::run` (`crates/core/src/enrichment.rs`) est lancé au démarrage par `lib.rs` et arrêté à la fermeture (`shutdown`). Rien ne l'attend sur un chemin de l'interface : un échec ne finit que dans la ligne de la tâche (C6).
+
+| Point | Règle |
+|---|---|
+| Voies | Une par fournisseur (TMDB, MusicBrainz), en parallèle. Une tâche à la fois par voie : c'est la limitation par fournisseur, en plus du 1 req/s de MusicBrainz. |
+| États | `pending` → `running` → `done` ou `failed`. Une erreur réessayable remet `pending` avec `next_attempt_at` plus tard. |
+| Délai croissant | 30 s × 2^(essais − 1), plafonné à 15 min, ou `Retry-After` s'il est plus long. Horloge injectée (`Clock`), dates en base. Une erreur réessayable (`is_retryable` : réseau, 5xx, 429) n'est jamais définitive. |
+| Sonde | Après un échec réessayable, la voie entière attend le même délai : une seule tâche sonde le fournisseur, au lieu que chaque tâche échoue à son tour. |
+| Pas de clé | `Disabled` (aucune clé TMDB) ou `InvalidKey` met en attente (`parked`) toutes les tâches TMDB en attente : `next_attempt_at` au maximum, aucun essai compté, un seul message de journal. |
+| Échec définitif | Introuvable, réponse inattendue : `failed`, avec le code d'erreur (jamais de secret). |
+| Ambiguïté | Plusieurs résultats proches : 5 candidats au plus dans `match_candidate`, rien n'est appliqué, la tâche est `done`. |
+| Verrou | `match_locked` est vérifié avant la recherche et dans la transaction d'écriture : une correction manuelle faite pendant une tâche n'est jamais écrasée. |
+
+**Reprise.**
+
+- **Au démarrage**, les tâches restées `running` après un arrêt brutal repassent `pending`, et toutes les tâches en attente sont dues : la clé peut venir de l'environnement, le réseau peut être revenu.
+- **À l'enregistrement d'une clé**, `SettingsService` signale le changement de secret (`SettingsView::secrets_changed`), sans lecture du trousseau en boucle. Les tâches TMDB reprennent.
+- **Au retour du réseau**, une source qui repasse `Online` (`AppEvent::SourceHealthChanged`) relance toutes les voies aussitôt, sauf les tâches mises en attente faute de clé : le réseau ne rend pas la clé, et une clé refusée coûterait une requête à chaque retour. Sinon, le délai plafonné garantit une sonde au moins toutes les 15 minutes.
+- **Après un scan**, `AppEvent::LibraryChanged` réveille l'exécuteur pour les nouvelles œuvres.
+
+**Écriture.** Films : titre, titre original, année, résumé, durée (celle du fichier prime), genres, distribution (20 premiers rôles), affiche et fond. Séries : mêmes champs au niveau de la série ; si une autre série porte déjà le même identifiant TMDB, l'épisode et la clé de sa série la rejoignent, et la série vidée est supprimée. Épisodes : titre, résumé, date de diffusion, titre et affiche de la saison, vignette. Albums : identifiant MusicBrainz de l'édition, année, identifiant de l'artiste, pochette ; la première piste d'un album l'enrichit, les suivantes le trouvent fait et ne coûtent aucune requête. Une image introuvable (404) est ignorée ; une panne pendant un téléchargement refait toute la tâche plus tard.
 - Images redimensionnées dans `$XDG_DATA_HOME/open-mosaik/artwork/`, nommées par empreinte. On utilise le répertoire de données plutôt que le cache XDG, qui peut être purgé, car la médiathèque doit rester consultable hors ligne.
 - Format : JPEG (qualité 85), dans une boîte par type d'image (affiche 500×750, fond 1280×720, vignette 400×400, pochette 600×600, photo 300×450), sans agrandissement. Le nom est le SHA-256 du fichier ; l'écriture passe par un fichier temporaire puis un renommage. Le répertoire est celui de la base SQLite (`app_data_dir`), sous-dossier `artwork/`.
 - Servies à la télé par un schéma d'URI Tauri (`artwork://localhost/<id>` sous Linux), au téléphone par `GET /api/v1/artwork/{id}` authentifié (route préparée dans `remote-api`, montée avec l'authentification des appareils, #79).
