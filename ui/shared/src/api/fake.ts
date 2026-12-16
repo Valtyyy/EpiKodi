@@ -458,6 +458,7 @@ export function createFakeApiClient(
   const inputs: InputAction[] = [];
   let playback: PlaybackState = structuredClone(IDLE_PLAYBACK);
   const playRequests: string[] = [];
+  let clipboard = "";
 
   const snap = () => structuredClone(snapshot);
   const setStatus = (key: SecretKey, patch: Partial<SecretStatus>): SecretStatus => {
@@ -553,6 +554,8 @@ export function createFakeApiClient(
      * event also updates what `getSourceHealth` returns, like the registry, and a `playback`
      * event what `getPlaybackState` returns). */
     _emitUiEvent(event: UiEvent): void;
+    /** What `readClipboardText` resolves with, as if copied in another application. */
+    _setClipboard(text: string): void;
   } = {
     sendInput: async (action) => {
       inputs.push(action);
@@ -740,6 +743,10 @@ export function createFakeApiClient(
         },
         { ready: Promise.resolve() },
       );
+    },
+    readClipboardText: async () => clipboard,
+    _setClipboard: (text) => {
+      clipboard = text;
     },
     _secretValue: (key) => secretValues.get(key),
     _sourcePassword: (sourceId) => sourcePasswords.get(sourceId),

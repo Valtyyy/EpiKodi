@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { GridItemProps } from "@om/shared";
 import { controlClass } from "../components";
+import { pasteKeyHandler } from "../keyboard/paste";
 import { KeyboardDialog } from "./KeyboardDialog";
 
 export interface KeyboardTextButtonProps {
@@ -35,7 +36,8 @@ export function KeyboardTextButton({
   gridProps,
   onCommit,
 }: KeyboardTextButtonProps) {
-  const [editing, setEditing] = useState(false);
+  // "paste": opened by Ctrl+V on the button, the keyboard pastes as it opens.
+  const [editing, setEditing] = useState<false | "type" | "paste">(false);
   return (
     <>
       <button
@@ -46,8 +48,12 @@ export function KeyboardTextButton({
         aria-disabled={locked || undefined}
         aria-haspopup="dialog"
         className={controlClass}
-        onClick={() => !locked && setEditing(true)}
+        onClick={() => !locked && setEditing("type")}
         {...gridProps}
+        onKeyDown={pasteKeyHandler(
+          locked ? undefined : () => setEditing("paste"),
+          gridProps.onKeyDown,
+        )}
       >
         <span id={`${id}-value`}>{value === "" ? "Vide" : value}</span>
       </button>
@@ -56,6 +62,7 @@ export function KeyboardTextButton({
           label={label}
           initialValue={value}
           maxLength={maxLength}
+          pasteOnOpen={editing === "paste"}
           onCancel={() => setEditing(false)}
           onSubmit={(next) => {
             setEditing(false);

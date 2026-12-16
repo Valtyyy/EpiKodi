@@ -9,6 +9,7 @@ import {
 } from "@om/shared";
 import { useStoreSecretStatus } from "../api/settings";
 import { Button, FieldError, useAnnounce } from "../components";
+import { pasteKeyHandler } from "../keyboard/paste";
 import { KeyboardDialog } from "./KeyboardDialog";
 import { secretLabel, secretStateText } from "./labels";
 
@@ -26,7 +27,7 @@ export function SecretField({ status, getGridProps }: SecretFieldProps) {
   const api = useTvApi();
   const storeStatus = useStoreSecretStatus();
   const id = useId();
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<false | "type" | "paste">(false);
   const [error, setError] = useState<AppError>();
   const announce = useAnnounce();
   const label = secretLabel(status.key);
@@ -61,8 +62,12 @@ export function SecretField({ status, getGridProps }: SecretFieldProps) {
           aria-describedby={describedBy}
           aria-haspopup="dialog"
           disabled={!writable}
-          onClick={() => setEditing(true)}
+          onClick={() => setEditing("type")}
           {...getGridProps?.(0)}
+          onKeyDown={pasteKeyHandler(
+            writable ? () => setEditing("paste") : undefined,
+            getGridProps?.(0).onKeyDown,
+          )}
         >
           {status.configured ? "Remplacer" : "Saisir"}
         </Button>
@@ -86,6 +91,7 @@ export function SecretField({ status, getGridProps }: SecretFieldProps) {
         <KeyboardDialog
           label={label}
           secret
+          pasteOnOpen={editing === "paste"}
           onCancel={() => setEditing(false)}
           onSubmit={(value) => {
             setEditing(false);

@@ -53,6 +53,7 @@ export function createTauriApiClient(): TvApiClient {
     // `u8` on the Rust side: a fraction or an out-of-range number would not deserialize.
     setVolume: (volume) =>
       call("set_volume", { volume: Math.round(Math.min(Math.max(volume, 0), 100)) }),
+    readClipboardText: () => call("read_clipboard_text"),
     onUiEvent: (listener) => {
       // Rejects outside Tauri (`pnpm dev` in a browser): no backend, so no events.
       const unlisten = listen<UiEvent>(UI_EVENT, (e) => listener(e.payload)).catch(() => undefined);

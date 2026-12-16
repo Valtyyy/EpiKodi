@@ -13,6 +13,7 @@ import {
 } from "@om/shared";
 import { useStoreSource } from "../api/sources";
 import { Button, FieldError, joinIds, useAnnounce } from "../components";
+import { pasteKeyHandler } from "../keyboard/paste";
 import { KeyboardDialog } from "../settings/KeyboardDialog";
 import { KeyboardTextButton } from "../settings/KeyboardTextButton";
 import { TYPE_LABEL } from "./labels";
@@ -92,7 +93,7 @@ export function SourceForm({ source, onSaved, onCancel }: SourceFormProps) {
   const [errors, setErrors] = useState<Record<string, AppError>>({});
   const [result, setResult] = useState<ConnectionTest>();
   const [busy, setBusy] = useState<"test" | "save">();
-  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState<false | "type" | "paste">(false);
   // Write-only (C7): sent on test or save, never rendered. Kept out of `useMutation`,
   // whose cache would hold it after the call.
   const [password, setPassword] = useState<string>();
@@ -266,8 +267,12 @@ export function SourceForm({ source, onSaved, onCancel }: SourceFormProps) {
               aria-invalid={errors.password ? true : undefined}
               aria-haspopup="dialog"
               disabled={guest}
-              onClick={() => setPasswordOpen(true)}
+              onClick={() => setPasswordOpen("type")}
               {...grid.getItemProps(row, 0)}
+              onKeyDown={pasteKeyHandler(
+                guest ? undefined : () => setPasswordOpen("paste"),
+                grid.getItemProps(row, 0).onKeyDown,
+              )}
             >
               {passwordAction}
             </Button>
@@ -322,6 +327,7 @@ export function SourceForm({ source, onSaved, onCancel }: SourceFormProps) {
         <KeyboardDialog
           label={PASSWORD}
           secret
+          pasteOnOpen={passwordOpen === "paste"}
           onCancel={() => setPasswordOpen(false)}
           onSubmit={(value) => {
             setPasswordOpen(false);

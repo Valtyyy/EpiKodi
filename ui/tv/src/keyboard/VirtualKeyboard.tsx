@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { focusRing, useRovingGrid } from "@om/shared";
 import { useAnnounce } from "../components";
 import { LAYOUTS, LAYOUT_LABEL, charName, type KeyDef, type LayoutId } from "./layouts";
+import { isPasteKey } from "./paste";
 
 export interface VirtualKeyboardProps {
   label: string;
@@ -12,6 +13,10 @@ export interface VirtualKeyboardProps {
   maxLength?: number;
   /** Masks the display and never announces typed characters (API keys, passwords). */
   secret?: boolean;
+  /** Source of Ctrl+V and Shift+Insert; without it, pasting does nothing. */
+  readClipboard?: () => Promise<string>;
+  /** Pastes once on opening: the field was given Ctrl+V before the keyboard was up. */
+  pasteOnMount?: boolean;
 }
 
 const keyClass =
@@ -27,11 +32,18 @@ export function VirtualKeyboard({
   onCancel,
   maxLength,
   secret = false,
+  readClipboard,
+  pasteOnMount = false,
 }: VirtualKeyboardProps) {
   const [layout, setLayout] = useState<LayoutId>("letters");
   const [shift, setShift] = useState(false);
   const announce = useAnnounce();
   const labelId = useId();
+  // The clipboard answers asynchronously: a paste appends to the value as it is then.
+  const latest = useRef(value);
+  useEffect(() => {
+    latest.current = value;
+  }, [value]);
 
   const rows = LAYOUTS[layout];
   const grid = useRovingGrid({ rowLengths: rows.map((r) => r.length) });
@@ -48,6 +60,16 @@ export function VirtualKeyboard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layout]);
 
+  // A ref, not state: StrictMode runs mount effects twice, the paste must happen once.
+  const pastedOnMount = useRef(false);
+  useEffect(() => {
+    if (!pasteOnMount || pastedOnMount.current) return;
+    pastedOnMount.current = true;
+    void paste();
+    // Mount only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   function insert(char: string) {
     if (maxLength !== undefined && value.length >= maxLength) {
       announce("Longueur maximale atteinte");
@@ -56,6 +78,33 @@ export function VirtualKeyboard({
     onChange(value + char);
     announce(secret ? "caractère saisi" : charName(char));
     if (shift) setShift(false);
+  }
+
+  async function paste() {
+    if (!readClipboard) return;
+    let chars: string[];
+    try {
+      // Line breaks and other control characters come from copying a whole line.
+      chars = [...(await readClipboard()).replace(/\p{Cc}/gu, "")];
+    } catch {
+      announce("Collage impossible");
+      return;
+    }
+    if (chars.length === 0) {
+      announce("Presse-papiers vide");
+      return;
+    }
+    const current = latest.current;
+    const room = maxLength === undefined ? chars.length : maxLength - current.length;
+    if (room <= 0) {
+      announce("Longueur maximale atteinte");
+      return;
+    }
+    const pasted = chars.slice(0, room);
+    latest.current = current + pasted.join("");
+    onChange(latest.current);
+    const done = pasted.length === 1 ? "1 caractère collé" : `${pasted.length} caractères collés`;
+    announce(pasted.length < chars.length ? `${done}, longueur maximale atteinte` : done);
   }
 
   function backspace() {
@@ -95,7 +144,13 @@ export function VirtualKeyboard({
   // The physical keyboard stays usable at any time. Enter and Space are left to the focused
   // button (native click), everything else printable goes straight into the value.
   function onPhysicalKey(e: KeyboardEvent<HTMLElement>) {
-    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.defaultPrevented) return;
+    if (isPasteKey(e)) {
+      e.preventDefault();
+      void paste();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Escape") {
       e.preventDefault();
       onCancel();

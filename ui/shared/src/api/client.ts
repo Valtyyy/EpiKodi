@@ -107,6 +107,11 @@ export interface TvApiClient extends ApiClient {
   seek(to: SeekTo): Promise<void>;
   /** 0 to 100, clamped. */
   setVolume(volume: number): Promise<void>;
+  /**
+   * Text of the system clipboard, empty when it holds none. Read natively: the virtual
+   * keyboard is no editable element, so the webview never fires its own paste there.
+   */
+  readClipboardText(): Promise<string>;
   /** Events pushed by the backend (`UiBridge`). Returns the unsubscribe function. */
   onUiEvent(listener: (event: UiEvent) => void): UiEventSubscription;
 }

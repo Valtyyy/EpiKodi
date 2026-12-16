@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTvApi } from "@om/shared";
 import { Dialog } from "../components";
 import { VirtualKeyboard } from "../keyboard/VirtualKeyboard";
 
@@ -7,6 +8,8 @@ export interface KeyboardDialogProps {
   initialValue?: string;
   secret?: boolean;
   maxLength?: number;
+  /** Opens with the clipboard pasted after the value (Ctrl+V on the field). */
+  pasteOnOpen?: boolean;
   onSubmit: (value: string) => void;
   onCancel: () => void;
 }
@@ -17,9 +20,11 @@ export function KeyboardDialog({
   initialValue = "",
   secret,
   maxLength,
+  pasteOnOpen,
   onSubmit,
   onCancel,
 }: KeyboardDialogProps) {
+  const api = useTvApi();
   const [draft, setDraft] = useState(initialValue);
 
   function submit() {
@@ -39,6 +44,8 @@ export function KeyboardDialog({
         onCancel={onCancel}
         secret={secret}
         maxLength={maxLength}
+        readClipboard={api.readClipboardText}
+        pasteOnMount={pasteOnOpen}
       />
     </Dialog>
   );
