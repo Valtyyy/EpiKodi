@@ -8,7 +8,13 @@ import {
   type SettingValue,
 } from "@om/shared";
 import { useSettings, useUpdateSettings } from "../api/settings";
-import { useAnnounce } from "../components";
+import {
+  formWidthClass,
+  pageClass,
+  pageTitleClass,
+  sectionTitleClass,
+  useAnnounce,
+} from "../components";
 import { SettingField } from "./Field";
 import { SecretField } from "./SecretField";
 
@@ -64,11 +70,11 @@ export function SettingsScreen() {
 
   let row = 0;
   return (
-    <main className="mx-auto max-w-5xl p-8">
-      <h1 className="mb-6 text-tv-xl">Réglages</h1>
+    <main className={`${pageClass} ${formWidthClass}`}>
+      <h1 className={pageTitleClass}>Réglages</h1>
       {loadError && <p className="text-danger">{loadError}</p>}
       {snapshot && snapshot.warnings.length > 0 && (
-        <ul aria-label="Avertissements" className="mb-6 rounded-lg bg-surface-raised p-4">
+        <ul aria-label="Avertissements" className="rounded-card border-4 border-danger p-6">
           {snapshot.warnings.map((w) => (
             <li key={w.key + w.message} className="text-tv-sm text-danger">
               {w.message}
@@ -77,8 +83,10 @@ export function SettingsScreen() {
         </ul>
       )}
       {sections.map((section) => (
-        <section key={section.name} aria-label={section.name} className="mb-8">
-          <h2 className="border-b border-content-muted pb-2 text-tv-lg">{section.name}</h2>
+        <section key={section.name} aria-label={section.name} className="flex flex-col">
+          <h2 className={`${sectionTitleClass} border-b-[0.75rem] border-surface-raised pb-3`}>
+            {section.name}
+          </h2>
           {section.entries.map((entry) => {
             const r = row++;
             const key = entry.descriptor.key;
@@ -95,8 +103,10 @@ export function SettingsScreen() {
         </section>
       ))}
       {secrets.length > 0 && (
-        <section aria-label={SECRETS_SECTION} className="mb-8">
-          <h2 className="border-b border-content-muted pb-2 text-tv-lg">{SECRETS_SECTION}</h2>
+        <section aria-label={SECRETS_SECTION} className="flex flex-col">
+          <h2 className={`${sectionTitleClass} border-b-[0.75rem] border-surface-raised pb-3`}>
+            {SECRETS_SECTION}
+          </h2>
           {secrets.map((status) => {
             const r = row++;
             return (

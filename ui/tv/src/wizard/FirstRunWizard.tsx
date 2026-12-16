@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { formatError, toAppError, useRovingGrid, type SecretStatus } from "@om/shared";
 import { useUpdateSettings } from "../api/settings";
-import { Button, controlClass } from "../components";
+import { Button, controlClass, pageClass, pageTitleClass } from "../components";
 import { FIRST_RUN_KEY } from "./constants";
 import { wizardSteps } from "./steps";
 
@@ -49,8 +49,8 @@ export function FirstRunWizard({ secrets, onDone, steps = wizardSteps }: FirstRu
 
   if (failure) {
     return (
-      <main className="mx-auto max-w-4xl p-8">
-        <h1 className="text-tv-xl">Assistant de démarrage</h1>
+      <main className={`${pageClass} max-w-5xl pt-16`}>
+        <h1 className={pageTitleClass}>Assistant de démarrage</h1>
         <p className="mt-6 text-tv-md text-danger">{failure}</p>
         <p className="mt-4 text-tv-md text-content-muted">
           La fin de l'assistant n'a pas pu être enregistrée : il s'affichera de nouveau au prochain
@@ -64,12 +64,12 @@ export function FirstRunWizard({ secrets, onDone, steps = wizardSteps }: FirstRu
   }
 
   return (
-    <main className="mx-auto max-w-4xl p-8">
+    <main className={`${pageClass} max-w-5xl pt-16`}>
       <p className="text-tv-sm text-content-muted">{progress}</p>
       <h1
         ref={heading}
         tabIndex={-1}
-        className="mb-4 text-tv-xl focus:outline-none"
+        className={`${pageTitleClass} focus:outline-none`}
         onKeyDown={(e) => {
           if (e.key === "ArrowDown") {
             e.preventDefault();

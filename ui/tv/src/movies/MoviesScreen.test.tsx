@@ -25,9 +25,12 @@ const movie = (
   title,
   year,
   poster: null,
+  backdrop: null,
+  overview: null,
   needs_review: false,
   watched: false,
   favorite: false,
+  resume: null,
   ...extra,
 });
 

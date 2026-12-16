@@ -1,14 +1,23 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   artworkUrl,
-  focusRing,
   formatError,
   useRovingGrid,
   type EpisodeView,
   type GridItemProps,
 } from "@om/shared";
 import { useEpisodes, useSeriesDetail } from "../api/series";
-import { Button, List, controlClass, useAnnounce } from "../components";
+import {
+  Button,
+  CheckIcon,
+  List,
+  pageClass,
+  pageTitleClass,
+  rowClass,
+  sectionTitleClass,
+  toggleClass,
+  useAnnounce,
+} from "../components";
 import {
   NEEDS_REVIEW_BADGE,
   episodeCountText,
@@ -26,10 +35,6 @@ export interface SeriesDetailProps {
 
 const episodeAttr = "data-episode-id";
 
-const rowClass =
-  "flex w-full flex-col gap-2 rounded-lg bg-surface-raised p-4 text-left text-content " +
-  `${focusRing} focus:bg-accent focus:text-accent-content`;
-
 function EpisodeRow({
   episode,
   onPlay,
@@ -39,27 +44,46 @@ function EpisodeRow({
   const resume = resumeText(episode);
   return (
     <Button
-      className={rowClass}
+      className={`${rowClass} flex-col gap-3`}
       aria-label={episodeName(episode)}
       {...{ [episodeAttr]: episode.id }}
       onClick={onPlay}
       {...rest}
     >
-      <span className="flex items-baseline gap-4" aria-hidden="true">
-        <span className="w-12 text-tv-md tabular-nums">{episode.number}</span>
-        <span className="flex-1 text-tv-md">{episode.title}</span>
-        {episode.watched && <span className="text-tv-sm">✓ Vu</span>}
+      <span className="flex items-baseline gap-5" aria-hidden="true">
+        <span className="w-12 text-tv-md font-semibold text-content-muted tabular-nums group-focus:text-surface">
+          {episode.number}
+        </span>
+        <span className="flex-1 text-tv-md font-semibold">{episode.title}</span>
+        {episode.watched && (
+          <span className="flex items-center gap-2 text-tv-sm text-content-muted group-focus:text-surface">
+            <CheckIcon />
+            Vu
+          </span>
+        )}
         {resume && <span className="text-tv-sm">{resume}</span>}
-        {episode.needs_review && <span className="text-tv-sm">{NEEDS_REVIEW_BADGE}</span>}
+        {episode.needs_review && (
+          <span className="rounded-full bg-content px-3 py-0.5 text-tv-sm font-semibold text-surface group-focus:bg-surface group-focus:text-content">
+            {NEEDS_REVIEW_BADGE}
+          </span>
+        )}
       </span>
+      {episode.overview && (
+        <span
+          aria-hidden="true"
+          className="line-clamp-2 pl-17 text-tv-sm text-content-muted group-focus:text-surface"
+        >
+          {episode.overview}
+        </span>
+      )}
       {ratio !== null && (
         <span
           aria-hidden="true"
-          className="block h-2 w-full overflow-hidden rounded-full bg-surface"
+          className="ml-17 block h-2 overflow-hidden rounded-full bg-surface"
         >
           <span
             data-testid="episode-progress"
-            className="block h-full rounded-full bg-content"
+            className="block h-full rounded-full bg-accent"
             style={{ width: `${Math.round(ratio * 100)}%` }}
           />
         </span>
@@ -136,7 +160,7 @@ export function SeriesDetail({ seriesId, onBack, onPlay }: SeriesDetailProps) {
 
   const data = detail.data;
   return (
-    <main ref={root} onKeyDown={onKeyDown} className="mx-auto flex max-w-7xl flex-col gap-6 p-8">
+    <main ref={root} onKeyDown={onKeyDown} className={pageClass}>
       <div className="flex items-center gap-3">
         <Button onClick={onBack} data-back="" {...back}>
           Retour aux séries
@@ -161,28 +185,49 @@ export function SeriesDetail({ seriesId, onBack, onPlay }: SeriesDetailProps) {
 
       {data && (
         <>
-          <header className="flex gap-6">
-            {data.poster !== null && (
+          <header className="relative flex min-h-[22rem] overflow-hidden rounded-panel bg-surface-raised">
+            {data.backdrop !== null && (
               <img
-                src={artworkUrl(data.poster)}
+                src={artworkUrl(data.backdrop)}
                 alt=""
-                className="aspect-2/3 w-40 rounded-md object-cover"
+                className="absolute inset-y-0 right-0 h-full w-3/4 object-cover"
               />
             )}
-            <div className="flex flex-col gap-2">
-              <h1 className="text-tv-xl">{data.title}</h1>
-              {data.year !== null && <p className="text-tv-md text-content-muted">{data.year}</p>}
-              {data.overview && <p className="text-tv-md">{data.overview}</p>}
+            {/* Keeps the text readable over any backdrop. */}
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-linear-to-r from-surface-raised from-35% via-surface-raised/85 via-55% to-transparent"
+            />
+            <div className="relative flex items-center gap-10 p-10">
+              {data.poster !== null && (
+                <img
+                  src={artworkUrl(data.poster)}
+                  alt=""
+                  className="aspect-2/3 w-52 shrink-0 rounded-card object-cover shadow-[0_24px_40px_-16px_rgb(0_0_0/0.7)]"
+                />
+              )}
+              <div className="flex max-w-[44rem] flex-col gap-3">
+                <h1 className={`${pageTitleClass} text-balance`}>{data.title}</h1>
+                {data.year !== null && (
+                  <p className="text-tv-md font-semibold text-content-muted">{data.year}</p>
+                )}
+                {data.overview && (
+                  <p className="line-clamp-4 max-w-[48ch] text-tv-md leading-snug">
+                    {data.overview}
+                  </p>
+                )}
+              </div>
             </div>
           </header>
 
-          {seasons.length > 0 && (
+          {/* One season needs no chooser: the heading below already names it. */}
+          {seasons.length > 1 && (
             <div role="group" aria-label="Saisons" className="flex flex-wrap gap-3">
               {seasons.map((s, i) => (
                 <Button
                   key={s.id}
                   aria-pressed={s.id === seasonId}
-                  className={`${controlClass} aria-pressed:underline`}
+                  className={toggleClass}
                   onClick={() => chooseSeason(s.id)}
                   {...grid.getItemProps(0, 1 + i)}
                 >
@@ -196,9 +241,9 @@ export function SeriesDetail({ seriesId, onBack, onPlay }: SeriesDetailProps) {
             <p className="text-tv-md text-content-muted">Aucun épisode pour cette série.</p>
           )}
           {season && (
-            <h2 className="text-tv-lg">
+            <h2 className={sectionTitleClass}>
               {seasonLabel(season)}
-              <span className="ml-3 text-tv-md text-content-muted">
+              <span className="ml-4 text-tv-sm font-medium text-content-muted">
                 {episodeCountText(season.episode_count)}
               </span>
             </h2>
@@ -224,7 +269,7 @@ export function SeriesDetail({ seriesId, onBack, onPlay }: SeriesDetailProps) {
               items={list}
               getKey={(e) => e.id}
               empty="Aucun épisode dans cette saison."
-              className="flex flex-col gap-3"
+              className="flex max-w-6xl flex-col gap-3"
               renderItem={(episode, i) => (
                 <EpisodeRow
                   episode={episode}

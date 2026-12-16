@@ -81,7 +81,7 @@ describe("App during playback", () => {
     client._emitUiEvent(showing(playing));
     render(<App client={client} />);
     await screen.findByRole("main", { name: "Lecture en cours" });
-    const tab = await screen.findByRole("tab", { name: "Films", hidden: true });
+    const tab = await screen.findByRole("tab", { name: "Accueil", hidden: true });
 
     act(() => client._emitUiEvent(showing(IDLE_PLAYBACK)));
 
@@ -106,9 +106,12 @@ const movie = (id: string, title: string): MovieView => ({
   title,
   year: 1979,
   poster: null,
+  backdrop: null,
+  overview: null,
   needs_review: false,
   watched: false,
   favorite: false,
+  resume: null,
 });
 
 const shows: FakeSeries[] = [

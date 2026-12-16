@@ -1,0 +1,18 @@
+# Dev Samba server with test movies, series and music (generated with ffmpeg at build time).
+#   docker compose up -d --build
+#   host 127.0.0.1, port 2445
+#   share "media":  guest
+#   share "secure": user tester / secret
+# Separate from crates/infra/tests/samba, whose random fixtures serve the CI tests.
+name: om-samba-dev
+services:
+  samba:
+    build: ./dev/samba
+    image: om-samba-dev
+    container_name: om-samba-dev
+    ports: ["127.0.0.1:2445:445"] # loopback only: known password and a guest share
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/445"]
+      interval: 2s
+      timeout: 2s
+      retries: 15

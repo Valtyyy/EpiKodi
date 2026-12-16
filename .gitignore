@@ -43,3 +43,6 @@ mirror_key.pub
 # Local deploy keys (never commit)
 mirror_key
 mirror_key.pub
+
+# Generated test media for a local folder source (dev/samba/generate-media.sh)
+dev/media/

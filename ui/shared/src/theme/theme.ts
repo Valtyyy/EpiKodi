@@ -32,6 +32,8 @@ export const CONTRAST_PAIRS: readonly (readonly [ThemeColor, ThemeColor])[] = [
   ["content-muted", "surface-raised"],
   ["accent", "surface"],
   ["accent-content", "accent"],
+  // The focused row or key is drawn inverted: surface-colored text on a content fill.
+  ["surface", "content"],
   ["focus", "surface"],
   ["focus", "surface-raised"],
   ["danger", "surface"],

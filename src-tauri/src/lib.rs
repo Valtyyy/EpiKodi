@@ -74,6 +74,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::clipboard::read_clipboard_text,
             commands::input::send_input,
             commands::library::album_detail,
             commands::library::list_albums,

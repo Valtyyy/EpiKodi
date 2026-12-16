@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { AnnouncerProvider } from "./Announcer";
+import { sectionTitleClass } from "./layout";
 
 const FOCUSABLE = ["button", "[href]", "input", "select", "textarea", "[tabindex]"]
   .map((s) => `${s}:not([tabindex="-1"])`)
@@ -67,11 +68,14 @@ export function Dialog({ title, titleHidden, description, onClose, children }: D
       aria-labelledby={`${id}-title`}
       aria-describedby={description ? `${id}-desc` : undefined}
       onKeyDown={onKeyDown}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-surface"
+      // Scrolls when the content is taller than the screen (the SMB source form). Centred
+      // with `m-auto` rather than `items-center`, which would push the overflow above the
+      // top edge, out of reach of the scroll. Focus moves scroll the focused field into view.
+      className="fixed inset-0 z-50 flex overflow-y-auto bg-surface"
     >
       <AnnouncerProvider>
-        <div className="flex w-full max-w-5xl flex-col gap-6 p-8">
-          <h2 id={`${id}-title`} className={titleHidden ? "sr-only" : "text-tv-lg"}>
+        <div className="m-auto flex w-full max-w-5xl flex-col gap-6 p-10">
+          <h2 id={`${id}-title`} className={titleHidden ? "sr-only" : sectionTitleClass}>
             {title}
           </h2>
           {description && (

@@ -15,6 +15,8 @@ export default tseslint.config(
       "crates/**",
       "spikes/**",
       "target/**",
+      // Third-party agent skill (skills-lock.json): vendored as published.
+      ".agents/skills/impeccable/**",
     ],
   },
   js.configs.recommended,

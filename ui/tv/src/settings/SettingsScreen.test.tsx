@@ -247,6 +247,51 @@ describe("SettingsScreen", () => {
     expect(client._secretValue("tmdb_api_key")).toBeUndefined();
   });
 
+  it("Ctrl+V on a secret field opens the keyboard with the clipboard pasted", async () => {
+    const SECRET = "deadbeefcafe0123456789abcdef0123";
+    const { user, client } = setup();
+    client._setClipboard(`${SECRET}\n`);
+    (await screen.findByRole("button", { name: "Saisir Clé API TMDB" })).focus();
+    await user.keyboard("{Control>}v{/Control}");
+    const dialog = await screen.findByRole("dialog", { name: "Clé API TMDB" });
+    await waitFor(() =>
+      expect(within(dialog).getByRole("textbox")).toHaveTextContent("•".repeat(SECRET.length)),
+    );
+    expect(document.body.textContent).not.toContain(SECRET);
+    await user.click(within(dialog).getByRole("button", { name: "Valider" }));
+    await waitFor(() => expect(client._secretValue("tmdb_api_key")).toBe(SECRET));
+  });
+
+  it("Ctrl+V on a text field pastes after its value, committed on Valider only", async () => {
+    const extra: SettingEntry = {
+      source: "default",
+      value: { type: "text", value: "salon" },
+      descriptor: {
+        key: "interface.room",
+        section: "Interface",
+        label: "Nom de la pièce",
+        kind: { type: "text", max_len: 20 },
+        default: { type: "text", value: "salon" },
+        apply: "immediate",
+        visible: true,
+      },
+    };
+    const { user, client } = setup(snapshot({ entries: [...entries, extra] }));
+    client._setClipboard(" bleu");
+    (await screen.findByRole("button", { name: /Nom de la pièce/ })).focus();
+    await user.keyboard("{Control>}v{/Control}");
+    const dialog = await screen.findByRole("dialog", { name: "Nom de la pièce" });
+    await waitFor(() =>
+      expect(within(dialog).getByRole("textbox")).toHaveTextContent("salon bleu"),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Valider" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Nom de la pièce/ })).toHaveTextContent(
+        "salon bleu",
+      ),
+    );
+  });
+
   it("shows env-locked secrets as read-only", async () => {
     setup(
       snapshot({

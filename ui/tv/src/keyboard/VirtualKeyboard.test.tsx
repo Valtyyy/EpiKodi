@@ -15,6 +15,7 @@ function Harness(props: {
   onSubmit?: () => void;
   onCancel?: () => void;
   onValue?: (v: string) => void;
+  readClipboard?: () => Promise<string>;
 }) {
   const [value, setValue] = useState(props.initial ?? "");
   return (
@@ -30,6 +31,7 @@ function Harness(props: {
         onCancel={props.onCancel ?? (() => {})}
         maxLength={props.maxLength}
         secret={props.secret}
+        readClipboard={props.readClipboard}
       />
     </AnnouncerProvider>
   );
@@ -186,6 +188,46 @@ describe("VirtualKeyboard", () => {
     expect(status().textContent).not.toContain("a ");
     expect(container.textContent).not.toContain("zqa");
     expect(textbox()).toHaveTextContent("•••");
+  });
+
+  it("pastes the clipboard with Ctrl+V and Shift+Insert, without control characters", async () => {
+    const user = userEvent.setup();
+    const onValue = vi.fn();
+    render(<Harness initial="x" readClipboard={async () => `${TMDB_KEY}\r\n`} onValue={onValue} />);
+    await user.keyboard("{Control>}v{/Control}");
+    expect(onValue).toHaveBeenLastCalledWith(`x${TMDB_KEY}`);
+    expect(status()).toHaveTextContent("32 caractères collés");
+    await user.keyboard("{Shift>}{Insert}{/Shift}");
+    expect(onValue).toHaveBeenLastCalledWith(`x${TMDB_KEY}${TMDB_KEY}`);
+    expect(onValue).toHaveBeenCalledTimes(2);
+  });
+
+  it("cuts a paste at maxLength and says so", async () => {
+    const user = userEvent.setup();
+    render(<Harness initial="a" maxLength={3} readClipboard={async () => "bcd"} />);
+    await user.keyboard("{Control>}v{/Control}");
+    expect(textbox()).toHaveTextContent("abc");
+    expect(status()).toHaveTextContent("2 caractères collés, longueur maximale atteinte");
+  });
+
+  it("never reveals a pasted secret", async () => {
+    const user = userEvent.setup();
+    render(<Harness secret readClipboard={async () => "hunter2"} />);
+    await user.keyboard("{Control>}v{/Control}");
+    expect(textbox()).toHaveTextContent("•••••••");
+    expect(document.body.textContent).not.toContain("hunter2");
+  });
+
+  it("announces an empty or unreadable clipboard", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<Harness readClipboard={async () => "\n"} />);
+    await user.keyboard("{Control>}v{/Control}");
+    expect(status()).toHaveTextContent("Presse-papiers vide");
+    unmount();
+    render(<Harness readClipboard={() => Promise.reject(new Error("no"))} />);
+    await user.keyboard("{Control>}v{/Control}");
+    expect(status()).toHaveTextContent("Collage impossible");
+    expect(textbox()).toHaveTextContent(/^\|$/);
   });
 
   it("has no axe violations", async () => {

@@ -13,14 +13,14 @@ active la complétion et la validation dans les éditeurs.
   "$schema": "../theme.schema.json",
   "name": "Par défaut",
   "colors": {
-    "surface": "#0e1116",
-    "surface-raised": "#1b212b",
-    "content": "#f3f5f8",
-    "content-muted": "#aab2c0",
-    "accent": "#6cb4ff",
-    "accent-content": "#08111d",
-    "focus": "#ffd24a",
-    "danger": "#ff8a80"
+    "surface": "#1a1714",
+    "surface-raised": "#2b2520",
+    "content": "#f0ebe3",
+    "content-muted": "#b3aa9e",
+    "accent": "#8cc7b1",
+    "accent-content": "#0f241d",
+    "focus": "#f0ebe3",
+    "danger": "#ff9a8a"
   }
 }
 ```
@@ -29,9 +29,9 @@ active la complétion et la validation dans les éditeurs.
 |---|---|
 | `surface` | Fond de l'écran |
 | `surface-raised` | Fond des champs, touches et panneaux |
-| `content` | Texte principal |
-| `content-muted` | Texte secondaire, bordures, fond d'un badge |
-| `accent` | Élément focalisé, texte d'accent |
+| `content` | Texte principal ; fond de l'élément focalisé (dessiné en négatif) et des badges |
+| `content-muted` | Texte secondaire, légendes, bordures |
+| `accent` | Action principale (« Reprendre », « Lire ») et barres de progression |
 | `accent-content` | Texte posé sur `accent` |
 | `focus` | Contour de l'élément focalisé |
 | `danger` | Erreurs |
@@ -60,6 +60,7 @@ Paires vérifiées (texte, fond) :
 | `content-muted` | `surface`, `surface-raised` |
 | `accent` | `surface` |
 | `accent-content` | `accent` |
+| `surface` | `content` (ligne ou touche focalisée, dessinée en négatif) |
 | `focus` | `surface`, `surface-raised` |
 | `danger` | `surface`, `surface-raised` |
 

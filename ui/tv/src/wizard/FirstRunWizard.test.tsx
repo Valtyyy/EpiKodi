@@ -53,8 +53,8 @@ function setup(done = false) {
   return { client, user, ...utils };
 }
 
-// The home screen opens on the Films tab.
-const homeHeading = () => screen.findByRole("heading", { name: "Films", level: 1 });
+// The app opens on the Accueil tab.
+const homeHeading = () => screen.findByRole("heading", { name: "Accueil", level: 1 });
 const stepHeading = (name: RegExp | string) => screen.findByRole("heading", { name });
 
 describe("first-run wizard", () => {
@@ -62,7 +62,7 @@ describe("first-run wizard", () => {
     setup(false);
     expect(await stepHeading(/Ajouter une source/)).toBeInTheDocument();
     expect(screen.getByText("Étape 1 sur 3")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Films", level: 1 })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Accueil", level: 1 })).toBeNull();
   });
 
   it("is not shown when first_run_completed is true", async () => {

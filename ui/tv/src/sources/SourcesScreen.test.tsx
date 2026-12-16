@@ -336,14 +336,17 @@ describe("SourcesScreen", () => {
 });
 
 describe("home tabs", () => {
-  it("opens on Films and walks to Séries, Musique, Sources then Réglages with the arrows", async () => {
+  it("opens on Accueil and walks to Films, Séries, Musique, Sources then Réglages with the arrows", async () => {
     const user = userEvent.setup();
     render(<App client={createFakeApiClient(snapshot, health, [films])} />);
-    expect(await screen.findByRole("heading", { name: "Films", level: 1 })).toBeInTheDocument();
-    const filmsTab = screen.getByRole("tab", { name: "Films" });
-    expect(filmsTab).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("heading", { name: "Accueil", level: 1 })).toBeInTheDocument();
+    const homeTab = screen.getByRole("tab", { name: "Accueil" });
+    expect(homeTab).toHaveAttribute("aria-selected", "true");
 
-    filmsTab.focus();
+    homeTab.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "Films" })).toHaveFocus();
+    expect(await screen.findByRole("heading", { name: "Films", level: 1 })).toBeInTheDocument();
     await user.keyboard("{ArrowRight}");
     expect(screen.getByRole("tab", { name: "Séries" })).toHaveFocus();
     expect(await screen.findByRole("heading", { name: "Séries", level: 1 })).toBeInTheDocument();
