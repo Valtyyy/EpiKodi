@@ -8,7 +8,17 @@ import {
   type SourceView,
 } from "@om/shared";
 import { useDeleteSource, useRescanSource, useSources } from "../api/sources";
-import { Button, Dialog, FieldError, List, joinIds, useAnnounce } from "../components";
+import {
+  Button,
+  Dialog,
+  FieldError,
+  List,
+  formWidthClass,
+  joinIds,
+  pageClass,
+  pageTitleClass,
+  useAnnounce,
+} from "../components";
 import { SourceForm } from "./SourceForm";
 import { HEALTH_LABEL, TYPE_LABEL, UNMONITORED, lastScanText, scanReportText } from "./labels";
 
@@ -74,8 +84,8 @@ export function SourcesScreen() {
   }
 
   return (
-    <main className="mx-auto flex max-w-5xl flex-col gap-6 p-8">
-      <h1 className="text-tv-xl">Sources</h1>
+    <main className={`${pageClass} ${formWidthClass}`}>
+      <h1 className={pageTitleClass}>Sources</h1>
       {sources.error && !sources.data && (
         <p role="alert" className="text-tv-md text-danger">
           {formatError(sources.error)}
@@ -164,8 +174,8 @@ function SourceRow({
   const health = s.health ? HEALTH_LABEL[s.health] : UNMONITORED;
   const describedBy = joinIds(`${id}-info`, error && `${id}-error`);
   return (
-    <div className="flex flex-col gap-2 rounded-lg bg-surface-raised p-4">
-      <span className="text-tv-lg">{s.name}</span>
+    <div className="flex flex-col gap-3 rounded-panel border-4 border-surface-raised p-8">
+      <span className="text-tv-lg font-bold">{s.name}</span>
       <div id={`${id}-info`} className="flex flex-col gap-1">
         <p className="text-tv-sm text-content-muted">
           {TYPE_LABEL[s.source_type]} : {s.location_label}

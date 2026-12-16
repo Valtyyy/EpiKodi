@@ -15,8 +15,8 @@ export interface VirtualKeyboardProps {
 }
 
 const keyClass =
-  "min-h-16 min-w-16 flex-1 rounded-lg bg-surface-raised px-4 text-tv-md text-content " +
-  `${focusRing} focus:bg-accent focus:text-accent-content ` +
+  "min-h-16 min-w-16 flex-1 rounded-card bg-surface-raised px-4 text-tv-md font-semibold " +
+  `text-content ${focusRing} focus:bg-content focus:text-surface ` +
   "aria-pressed:bg-content-muted aria-pressed:text-surface";
 
 export function VirtualKeyboard({
@@ -145,7 +145,7 @@ export function VirtualKeyboard({
         role="textbox"
         aria-readonly="true"
         aria-labelledby={labelId}
-        className="min-h-20 rounded-lg bg-surface-raised px-4 py-3 font-mono text-tv-lg break-all"
+        className="min-h-20 rounded-card bg-surface-raised px-6 py-4 text-tv-lg break-all"
       >
         {shown}
         <span aria-hidden="true" className="text-accent">

@@ -164,7 +164,8 @@ describe("SeriesScreen series", () => {
     expect(bar(rows[0])).toBeNull();
     expect(bar(rows[1])).toHaveStyle({ width: "30%" });
     expect(bar(rows[2])).toBeNull();
-    expect(within(rows[0]).getByText("✓ Vu")).toBeInTheDocument();
+    // The check mark is an icon now: only the word is text.
+    expect(within(rows[0]).getByText("Vu")).toBeInTheDocument();
     expect(within(rows[1]).getByText("Reprise à 12 min")).toBeInTheDocument();
   });
 

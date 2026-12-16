@@ -36,7 +36,7 @@ describe("parseTheme", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.errors).toContain(
-      "Contraste insuffisant entre « content-muted » et « surface-raised » : 2.62:1, minimum 4.5:1.",
+      "Contraste insuffisant entre « content-muted » et « surface-raised » : 2.46:1, minimum 4.5:1.",
     );
   });
 

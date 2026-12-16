@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { artworkUrl, formatError, useRovingGrid, type MovieView } from "@om/shared";
 import { flattenMovies, useMovies } from "../api/movies";
-import { Button, Card, List, useAnnounce } from "../components";
+import { Button, Card, List, pageClass, pageTitleClass, useAnnounce } from "../components";
 import { FILTERS, NEEDS_REVIEW_BADGE, SORTS, countText } from "./labels";
 
 /** Cards per row: the `grid-cols-5` of the list and the arrow navigation must agree on it. */
@@ -69,8 +69,8 @@ export function MoviesScreen({ onSelect }: MoviesScreenProps) {
   }
 
   return (
-    <main className="mx-auto flex max-w-7xl flex-col gap-6 p-8">
-      <h1 className="text-tv-xl">Films</h1>
+    <main className={pageClass}>
+      <h1 className={pageTitleClass}>Films</h1>
       <div className="flex flex-wrap items-center gap-3">
         <Button onClick={nextSort} {...grid.getItemProps(0, 0)}>
           Tri : {sort.label}
@@ -112,12 +112,13 @@ export function MoviesScreen({ onSelect }: MoviesScreenProps) {
             items={list}
             getKey={(m) => m.id}
             empty=""
-            className="grid grid-cols-5 gap-4"
+            className="-mx-3 grid grid-cols-5 gap-y-10 [&>li]:px-3 [&>li]:pt-5"
             renderItem={(movie, i) => {
               const item = grid.getItemProps(1 + Math.floor(i / COLUMNS), i % COLUMNS);
               return (
                 <Card
                   fluid
+                  ledge
                   title={movie.title}
                   subtitle={movie.year === null ? undefined : String(movie.year)}
                   imageSrc={movie.poster === null ? undefined : artworkUrl(movie.poster)}

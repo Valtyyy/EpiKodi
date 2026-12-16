@@ -3,6 +3,9 @@ import ReactDOM from "react-dom/client";
 import { applyTheme, parseTheme } from "@om/shared";
 import defaultTheme from "../../../themes/default/theme.json";
 import App from "./App";
+// Bundled with the app: the TV never fetches a font (no network from the UI). Imported here
+// rather than from index.css, which tooling (Prettier, ESLint) resolves from the repo root.
+import "@fontsource-variable/albert-sans";
 import "./index.css";
 
 // Applied before the first render so no frame is drawn without colors. The default

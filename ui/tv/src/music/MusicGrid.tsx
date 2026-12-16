@@ -1,7 +1,15 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import { artworkUrl, formatError, useRovingGrid } from "@om/shared";
 import { flattenPages, useAlbums, useArtists } from "../api/music";
-import { Button, Card, List, controlClass, useAnnounce } from "../components";
+import {
+  Button,
+  Card,
+  List,
+  pageClass,
+  pageTitleClass,
+  toggleClass,
+  useAnnounce,
+} from "../components";
 import {
   ALBUM_SORTS,
   ARTIST_SORTS,
@@ -171,8 +179,8 @@ export function MusicGrid({
 
   const label = artist ? `Albums de ${artist.name}` : showsArtists ? "Artistes" : "Albums";
   return (
-    <main onKeyDown={onKeyDown} className="mx-auto flex max-w-7xl flex-col gap-6 p-8">
-      <h1 className="text-tv-xl">{artist ? artist.name : "Musique"}</h1>
+    <main onKeyDown={onKeyDown} className={pageClass}>
+      <h1 className={pageTitleClass}>{artist ? artist.name : "Musique"}</h1>
       <div className="flex flex-wrap items-center gap-3">
         {artist ? (
           <Button onClick={onBack} {...grid.getItemProps(0, 0)}>
@@ -184,7 +192,7 @@ export function MusicGrid({
               <Button
                 key={m}
                 aria-pressed={m === mode}
-                className={`${controlClass} aria-pressed:underline`}
+                className={toggleClass}
                 onClick={() => chooseMode(m)}
                 {...grid.getItemProps(0, i)}
               >
@@ -227,13 +235,14 @@ export function MusicGrid({
             items={tiles}
             getKey={(t) => t.id}
             empty=""
-            className="grid grid-cols-5 gap-4"
+            className="-mx-3 grid grid-cols-5 gap-y-10 [&>li]:px-3 [&>li]:pt-5"
             renderItem={(tile, i) => {
               const item = grid.getItemProps(1 + Math.floor(i / COLUMNS), i % COLUMNS);
               return (
                 <Card
                   fluid
-                  square
+                  ledge
+                  shape="square"
                   title={tile.title}
                   subtitle={tile.subtitle}
                   imageSrc={tile.cover === null ? undefined : artworkUrl(tile.cover)}

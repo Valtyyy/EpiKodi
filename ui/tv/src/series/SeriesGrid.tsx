@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { artworkUrl, formatError, useRovingGrid, type SeriesView } from "@om/shared";
 import { flattenSeries, useSeries } from "../api/series";
-import { Button, Card, List, useAnnounce } from "../components";
+import { Button, Card, List, pageClass, pageTitleClass, useAnnounce } from "../components";
 import { NEEDS_REVIEW_BADGE, SERIES_SORTS, seriesCountText, seriesSubtitle } from "./labels";
 
 /** Cards per row: the `grid-cols-5` of the list and the arrow navigation must agree on it. */
@@ -83,8 +83,8 @@ export function SeriesGrid({ onSelect, restoreId, sortIndex, onSortChange }: Ser
   }
 
   return (
-    <main className="mx-auto flex max-w-7xl flex-col gap-6 p-8">
-      <h1 className="text-tv-xl">Séries</h1>
+    <main className={pageClass}>
+      <h1 className={pageTitleClass}>Séries</h1>
       <div className="flex flex-wrap items-center gap-3">
         <Button onClick={nextSort} {...grid.getItemProps(0, 0)}>
           Tri : {sort.label}
@@ -120,12 +120,13 @@ export function SeriesGrid({ onSelect, restoreId, sortIndex, onSortChange }: Ser
             items={list}
             getKey={(s) => s.id}
             empty=""
-            className="grid grid-cols-5 gap-4"
+            className="-mx-3 grid grid-cols-5 gap-y-10 [&>li]:px-3 [&>li]:pt-5"
             renderItem={(show, i) => {
               const item = grid.getItemProps(1 + Math.floor(i / COLUMNS), i % COLUMNS);
               return (
                 <Card
                   fluid
+                  ledge
                   title={show.title}
                   subtitle={seriesSubtitle(show)}
                   imageSrc={show.poster === null ? undefined : artworkUrl(show.poster)}

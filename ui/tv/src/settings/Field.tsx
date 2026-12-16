@@ -1,6 +1,6 @@
 import { useId, type KeyboardEvent, type ReactNode } from "react";
 import type { AppError, GridItemProps, SettingEntry, SettingValue } from "@om/shared";
-import { FieldError, controlClass } from "../components";
+import { ChevronIcon, FieldError, controlClass } from "../components";
 import { KeyboardTextButton } from "./KeyboardTextButton";
 import { APPLY_LABEL } from "./labels";
 
@@ -84,9 +84,9 @@ function StepperControl({ entry, onCommit, gridProps, locked, ...a }: ControlPro
         }
       })}
     >
-      <span aria-hidden="true">◀ </span>
+      <ChevronIcon direction="left" />
       {text}
-      <span aria-hidden="true"> ▶</span>
+      <ChevronIcon direction="right" />
       <span className="ml-4 text-tv-sm text-content-muted">
         (de {min} à {max}, pas {step})
       </span>
@@ -123,9 +123,9 @@ function ChoiceControl({ entry, onCommit, gridProps, locked, ...a }: ControlProp
         }
       })}
     >
-      <span aria-hidden="true">◀ </span>
+      <ChevronIcon direction="left" />
       <span id={`${a.id}-value`}>{current}</span>
-      <span aria-hidden="true"> ▶</span>
+      <ChevronIcon direction="right" />
     </button>
   );
 }

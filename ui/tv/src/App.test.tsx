@@ -81,7 +81,7 @@ describe("App during playback", () => {
     client._emitUiEvent(showing(playing));
     render(<App client={client} />);
     await screen.findByRole("main", { name: "Lecture en cours" });
-    const tab = await screen.findByRole("tab", { name: "Films", hidden: true });
+    const tab = await screen.findByRole("tab", { name: "Accueil", hidden: true });
 
     act(() => client._emitUiEvent(showing(IDLE_PLAYBACK)));
 

@@ -1,14 +1,21 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import {
   artworkUrl,
-  focusRing,
   formatError,
   useRovingGrid,
   type GridItemProps,
   type TrackView,
 } from "@om/shared";
 import { useAlbumDetail } from "../api/music";
-import { Button, List } from "../components";
+import {
+  Button,
+  List,
+  PlayIcon,
+  pageClass,
+  pageTitleClass,
+  primaryClass,
+  rowClass,
+} from "../components";
 import { COMPILATION_ARTIST, spokenDuration, trackCountText, trackName } from "./labels";
 
 export interface AlbumDetailProps {
@@ -21,10 +28,6 @@ export interface AlbumDetailProps {
   onPlayTrack?: (mediaItemId: string) => void;
 }
 
-const rowClass =
-  "flex w-full items-baseline gap-4 rounded-lg bg-surface-raised p-4 text-left text-content " +
-  `${focusRing} focus:bg-accent focus:text-accent-content`;
-
 function TrackRow({
   track,
   multiDisc,
@@ -33,21 +36,23 @@ function TrackRow({
 }: { track: TrackView; multiDisc: boolean; onPlay: () => void } & GridItemProps) {
   return (
     <Button
-      className={rowClass}
+      className={`${rowClass} items-baseline gap-5`}
       aria-label={trackName(track, multiDisc)}
       data-track-id={track.id}
       onClick={onPlay}
       {...rest}
     >
       <span className="contents" aria-hidden="true">
-        <span className="w-16 text-tv-md tabular-nums">
+        <span className="w-16 text-tv-md font-semibold text-content-muted tabular-nums group-focus:text-surface">
           {multiDisc && track.disc !== null && track.number !== null
             ? `${track.disc}.${track.number}`
             : (track.number ?? "")}
         </span>
-        <span className="flex-1 text-tv-md">{track.title}</span>
+        <span className="flex-1 text-tv-md font-semibold">{track.title}</span>
         {track.duration_ms !== null && (
-          <span className="text-tv-sm tabular-nums">{spokenDuration(track.duration_ms)}</span>
+          <span className="text-tv-sm text-content-muted tabular-nums group-focus:text-surface">
+            {spokenDuration(track.duration_ms)}
+          </span>
         )}
       </span>
     </Button>
@@ -104,7 +109,7 @@ export function AlbumDetail({
 
   const totalMs = tracks.reduce((sum, t) => sum + (t.duration_ms ?? 0), 0);
   return (
-    <main ref={root} onKeyDown={onKeyDown} className="mx-auto flex max-w-7xl flex-col gap-6 p-8">
+    <main ref={root} onKeyDown={onKeyDown} className={pageClass}>
       <div className="flex items-center gap-3">
         <Button onClick={onBack} data-back="" {...grid.getItemProps(0, 0)}>
           {backLabel}
@@ -129,23 +134,25 @@ export function AlbumDetail({
 
       {data && (
         <>
-          <header className="flex gap-6">
+          <header className="flex items-end gap-10 rounded-panel bg-surface-raised p-10">
             {data.album.cover !== null ? (
               <img
                 src={artworkUrl(data.album.cover)}
                 alt=""
-                className="aspect-square w-48 rounded-md object-cover"
+                className="aspect-square w-64 shrink-0 rounded-card object-cover shadow-[0_24px_40px_-16px_rgb(0_0_0/0.7)]"
               />
             ) : (
               <span
                 aria-hidden="true"
                 data-testid="cover-placeholder"
-                className="aspect-square w-48 rounded-md bg-surface-raised"
+                className="aspect-square w-64 shrink-0 rounded-card bg-surface"
               />
             )}
-            <div className="flex flex-col gap-2">
-              <h1 className="text-tv-xl">{data.album.title}</h1>
-              <p className="text-tv-md">{data.album.artist_name ?? COMPILATION_ARTIST}</p>
+            <div className="flex flex-col items-start gap-3">
+              <h1 className={`${pageTitleClass} text-balance`}>{data.album.title}</h1>
+              <p className="text-tv-lg font-semibold">
+                {data.album.artist_name ?? COMPILATION_ARTIST}
+              </p>
               <p className="text-tv-md text-content-muted">
                 {[
                   data.album.year !== null ? String(data.album.year) : null,
@@ -156,12 +163,14 @@ export function AlbumDetail({
                   .join(" · ")}
               </p>
               {tracks.length > 0 && (
-                <div>
+                <div className="mt-3">
                   <Button
                     data-play-album=""
+                    className={primaryClass}
                     onClick={() => onPlayAlbum?.(albumId)}
                     {...grid.getItemProps(1, 0)}
                   >
+                    <PlayIcon />
                     Lire l'album
                   </Button>
                 </div>
@@ -174,7 +183,7 @@ export function AlbumDetail({
             items={tracks}
             getKey={(t) => t.id}
             empty="Aucune piste dans cet album."
-            className="flex flex-col gap-3"
+            className="flex max-w-6xl flex-col gap-3"
             renderItem={(track, i) => (
               <TrackRow
                 track={track}

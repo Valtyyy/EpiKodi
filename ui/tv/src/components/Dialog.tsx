@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { AnnouncerProvider } from "./Announcer";
+import { sectionTitleClass } from "./layout";
 
 const FOCUSABLE = ["button", "[href]", "input", "select", "textarea", "[tabindex]"]
   .map((s) => `${s}:not([tabindex="-1"])`)
@@ -70,8 +71,8 @@ export function Dialog({ title, titleHidden, description, onClose, children }: D
       className="fixed inset-0 z-50 flex items-center justify-center bg-surface"
     >
       <AnnouncerProvider>
-        <div className="flex w-full max-w-5xl flex-col gap-6 p-8">
-          <h2 id={`${id}-title`} className={titleHidden ? "sr-only" : "text-tv-lg"}>
+        <div className="flex w-full max-w-5xl flex-col gap-6 p-10">
+          <h2 id={`${id}-title`} className={titleHidden ? "sr-only" : sectionTitleClass}>
             {title}
           </h2>
           {description && (

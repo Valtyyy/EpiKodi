@@ -17,11 +17,51 @@
   --text-tv-md: 1.5rem;
   --text-tv-lg: 2rem;
   --text-tv-xl: 3rem;
+  --text-tv-display: 4rem;
+
+  --font-sans: "Albert Sans Variable", "Albert Sans", system-ui, sans-serif;
+
+  /* Étagère: posters and stills at 12px, the billboard at 16px, controls as pills. */
+  --radius-card: 0.75rem;
+  --radius-panel: 1rem;
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-html,
+/*
+ * Every size is in rem, laid out for a 1920 px wide TV where 1 rem is 18 px: text-tv-sm is
+ * then 22.5 px, text-tv-md 27 px. The root size follows the window, so a desktop window shows
+ * the same composition, smaller. The text size goes on <body> only: on <html> it would
+ * become the root size, and every rem with it.
+ */
+html {
+  font-size: clamp(11px, calc(100vw / 106.67), 28px);
+  @apply bg-surface;
+}
+
 body {
-  @apply bg-surface text-tv-md text-content;
+  @apply bg-surface font-sans text-tv-md text-content antialiased;
+}
+
+::selection {
+  @apply bg-accent text-accent-content;
+}
+
+/* Rows scroll sideways under focus or the pointer; the scrollbar would only add noise. */
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }
 
 /* The video is drawn under the transparent webview (ADR-0002, plan A). */

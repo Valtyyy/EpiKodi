@@ -32,14 +32,17 @@
           "$ref": "#/$defs/color",
           "description": "Fond des éléments posés sur l'écran (champs, touches, panneaux)."
         },
-        "content": { "$ref": "#/$defs/color", "description": "Texte principal." },
+        "content": {
+          "$ref": "#/$defs/color",
+          "description": "Texte principal ; fond de l'élément focalisé (en négatif) et des badges."
+        },
         "content-muted": {
           "$ref": "#/$defs/color",
-          "description": "Texte secondaire, bordures, fond d'un badge."
+          "description": "Texte secondaire, légendes, bordures."
         },
         "accent": {
           "$ref": "#/$defs/color",
-          "description": "Élément focalisé, texte d'accent."
+          "description": "Action principale et barres de progression."
         },
         "accent-content": {
           "$ref": "#/$defs/color",

@@ -11,6 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource-variable/albert-sans": "^5.3.1",
     "@om/shared": "workspace:*",
     "@tanstack/react-query": "^5.108.4",
     "@tauri-apps/api": "^2",
