@@ -383,27 +383,35 @@ fn attach(db: &mut Db, work: &NewWork, now: u64) -> Result<Attached, AppError> {
 
 /// `MediaRepository::list_movies`, with the order the SQL gives: the sort key
 /// first, nulls last for the year, then title and id.
-pub(super) fn movie_page(db: &Db, query: &MovieQuery, review_threshold: f64) -> Page<MovieRow> {
+pub(super) fn movie_page(
+    db: &Db,
+    query: &MovieQuery,
+    review_threshold: f64,
+    progress: &BTreeMap<String, crate::PlaybackProgress>,
+) -> Page<MovieRow> {
     let mut rows: Vec<MovieRow> = db
         .items
         .values()
         .filter(|item| item.kind == MediaKind::Movie)
-        .filter(|item| {
-            query.filter == crate::MovieFilter::All || item.needs_review(review_threshold)
+        .filter(|item| match query.filter {
+            crate::MovieFilter::All => true,
+            crate::MovieFilter::NeedsReview => item.needs_review(review_threshold),
+            crate::MovieFilter::InProgress => !item.watched && progress.contains_key(&item.id),
         })
-        .map(|item| MovieRow {
-            item: item.clone(),
-            year: db.library.movies.get(&item.id).and_then(|m| m.year),
-            poster_artwork_id: db
-                .library
-                .artwork
-                .iter()
-                .find(|(owner, row)| {
-                    *owner == ArtworkOwner::Item(item.id.clone()) && row.kind == ArtworkKind::Poster
-                })
-                .map(|(_, row)| row.artwork_id.clone()),
+        .map(|item| {
+            let owner = ArtworkOwner::Item(item.id.clone());
+            let movie = db.library.movies.get(&item.id);
+            MovieRow {
+                item: item.clone(),
+                year: movie.and_then(|m| m.year),
+                poster_artwork_id: artwork_id(db, owner.clone(), ArtworkKind::Poster),
+                backdrop_artwork_id: artwork_id(db, owner, ArtworkKind::Backdrop),
+                overview: movie.and_then(|m| m.overview.clone()),
+                position_ms: progress.get(&item.id).map(|p| p.position_ms),
+            }
         })
         .collect();
+    let played = |row: &MovieRow| progress.get(&row.item.id).map(|p| p.updated_at_ms);
     let directed = |ord: Ordering| match query.order {
         SortOrder::Asc => ord,
         SortOrder::Desc => ord.reverse(),
@@ -418,6 +426,12 @@ pub(super) fn movie_page(db: &Db, query: &MovieQuery, review_threshold: f64) -> 
                 (None, None) => Ordering::Equal,
             },
             MovieSort::Added => directed(a.item.added_at_ms.cmp(&b.item.added_at_ms)),
+            MovieSort::LastPlayed => match (played(a), played(b)) {
+                (Some(x), Some(y)) => directed(x.cmp(&y)),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            },
         };
         primary
             .then_with(|| a.item.sort_title.cmp(&b.item.sort_title))
@@ -499,6 +513,12 @@ pub(super) fn series_page(db: &Db, query: &SeriesQuery, review_threshold: f64) -
                     ArtworkOwner::Series(series.id.clone()),
                     ArtworkKind::Poster,
                 ),
+                backdrop: artwork_id(
+                    db,
+                    ArtworkOwner::Series(series.id.clone()),
+                    ArtworkKind::Backdrop,
+                ),
+                overview: series.overview.clone(),
                 season_count: seasons.len() as u32,
                 episode_count: items.len() as u32,
                 unwatched_count: items.iter().filter(|i| !i.watched).count() as u32,

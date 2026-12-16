@@ -21,8 +21,8 @@ pub use catalog::{
     artist_pages_do_not_overlap_and_report_the_total, artists_are_sorted_with_counts_and_a_cover,
     episodes_are_ordered_with_their_progress, movie_pages_do_not_overlap_and_report_the_total,
     movie_rows_carry_year_poster_and_flags, movies_are_filtered_by_review,
-    movies_are_sorted_with_stable_ties, series_are_sorted_with_stable_ties,
-    series_detail_lists_seasons_and_the_episode_to_resume,
+    movies_are_sorted_with_stable_ties, movies_in_progress_are_listed_by_last_play,
+    series_are_sorted_with_stable_ties, series_detail_lists_seasons_and_the_episode_to_resume,
     series_pages_do_not_overlap_and_report_the_total, series_rows_carry_counts_poster_and_review,
 };
 pub use library::{
@@ -71,6 +71,7 @@ macro_rules! repository_contract_tests {
             movies_are_filtered_by_review,
             movie_pages_do_not_overlap_and_report_the_total,
             movie_rows_carry_year_poster_and_flags,
+            movies_in_progress_are_listed_by_last_play,
             an_empty_library_lists_nothing,
             series_are_sorted_with_stable_ties,
             series_rows_carry_counts_poster_and_review,

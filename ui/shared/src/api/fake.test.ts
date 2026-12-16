@@ -56,9 +56,12 @@ describe("fake movie listing", () => {
     title,
     year,
     poster: null,
+    backdrop: null,
+    overview: null,
     needs_review: review,
     watched: false,
     favorite: false,
+    resume: null,
   });
   const library = [
     movie("m1", "Matrix", 1999),
@@ -89,6 +92,25 @@ describe("fake movie listing", () => {
     });
     expect(page.items.map((m) => m.id)).toEqual(["m1", "m3"]);
     expect([page.total, page.offset]).toEqual([4, 2]);
+  });
+
+  it("lists started, unfinished movies with the latest one first", async () => {
+    const resume = { position_ms: 60_000, duration_ms: 6_000_000 };
+    const started = [
+      { ...movie("m1", "Matrix", 1999), resume },
+      movie("m2", "Alien", 1979),
+      { ...movie("m3", "Zodiac", 2007), resume, watched: true },
+      { ...movie("m4", "Heat", 1995), resume },
+    ];
+    const page = await createFakeApiClient(empty, [], [], started).listMovies({
+      sort: "last_played",
+      order: "desc",
+      filter: "in_progress",
+      limit: 10,
+      offset: 0,
+    });
+    expect(page.items.map((m) => m.id)).toEqual(["m4", "m1"]);
+    expect(page.total).toBe(2);
   });
 
   it("can be made to fail with an AppError", async () => {

@@ -7,7 +7,11 @@ export type SeriesView = { id: string, title: string, year: number | null,
 /**
  * Id for `artwork://`; `None` while no poster is stored.
  */
-poster: string | null, season_count: number, episode_count: number, unwatched_count: number, 
+poster: string | null, 
+/**
+ * Id for `artwork://` of the wide still behind the home billboard.
+ */
+backdrop: string | null, overview: string | null, season_count: number, episode_count: number, unwatched_count: number, 
 /**
  * « À vérifier »: at least one of its episodes is.
  */

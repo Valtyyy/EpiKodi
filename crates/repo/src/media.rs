@@ -112,11 +112,16 @@ macro_rules! movies_sql {
         concat!(
             "SELECT m.id, m.kind, m.title, m.sort_title, m.duration_ms, m.match_locked, \
              m.match_confidence, m.favorite, m.watched, m.added_at, m.updated_at, mv.year, \
+             mv.overview, p.position_ms, \
              (SELECT a.hash FROM artwork a \
-              WHERE a.media_item_id = m.id AND a.kind = 'poster' LIMIT 1) AS poster \
+              WHERE a.media_item_id = m.id AND a.kind = 'poster' LIMIT 1) AS poster, \
+             (SELECT a.hash FROM artwork a \
+              WHERE a.media_item_id = m.id AND a.kind = 'backdrop' LIMIT 1) AS backdrop \
              FROM media_item m LEFT JOIN movie mv ON mv.media_item_id = m.id \
+             LEFT JOIN playback_progress p ON p.media_item_id = m.id \
              WHERE m.kind = 'movie' \
              AND (?1 = 0 OR (m.match_locked = 0 AND m.match_confidence < ?2)) \
+             AND (?5 = 0 OR (p.media_item_id IS NOT NULL AND m.watched = 0)) \
              ORDER BY ",
             $order,
             ", m.sort_title ASC, m.id ASC LIMIT ?3 OFFSET ?4"
@@ -133,6 +138,13 @@ fn movies_select(query: &MovieQuery) -> &'static str {
         (MovieSort::Year, SortOrder::Desc) => movies_sql!("mv.year IS NULL, mv.year DESC"),
         (MovieSort::Added, SortOrder::Asc) => movies_sql!("m.added_at ASC"),
         (MovieSort::Added, SortOrder::Desc) => movies_sql!("m.added_at DESC"),
+        // Never played last, whichever the direction.
+        (MovieSort::LastPlayed, SortOrder::Asc) => {
+            movies_sql!("p.updated_at IS NULL, p.updated_at ASC")
+        }
+        (MovieSort::LastPlayed, SortOrder::Desc) => {
+            movies_sql!("p.updated_at IS NULL, p.updated_at DESC")
+        }
     }
 }
 
@@ -141,9 +153,11 @@ fn movies_select(query: &MovieQuery) -> &'static str {
 macro_rules! series_sql {
     ($order:literal) => {
         concat!(
-            "SELECT s.id, s.title, s.year, \
+            "SELECT s.id, s.title, s.year, s.overview, \
              (SELECT a.hash FROM artwork a \
               WHERE a.series_id = s.id AND a.kind = 'poster' LIMIT 1) AS poster, \
+             (SELECT a.hash FROM artwork a \
+              WHERE a.series_id = s.id AND a.kind = 'backdrop' LIMIT 1) AS backdrop, \
              COUNT(DISTINCT se.id) AS seasons, COUNT(*) AS episodes, \
              COALESCE(SUM(m.watched = 0), 0) AS unwatched, \
              COALESCE(MAX(m.match_locked = 0 AND m.match_confidence < ?1), 0) AS review, \
@@ -444,22 +458,28 @@ impl MediaRepository for SqliteMediaRepository {
         review_threshold: f64,
     ) -> Result<Page<MovieRow>, AppError> {
         let only_review = i64::from(query.filter == MovieFilter::NeedsReview);
+        let only_started = i64::from(query.filter == MovieFilter::InProgress);
         let rows = sqlx::query(movies_select(query))
             .bind(only_review)
             .bind(review_threshold)
             .bind(i64::from(query.limit))
             .bind(i64::from(query.offset))
+            .bind(only_started)
             .fetch_all(&self.pool)
             .await
             .map_err(db_error)?;
         // A separate count rather than a window function: an offset past the
         // end returns no row to carry it.
         let total: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM media_item m WHERE m.kind = 'movie' \
-             AND (?1 = 0 OR (m.match_locked = 0 AND m.match_confidence < ?2))",
+            "SELECT COUNT(*) FROM media_item m \
+             LEFT JOIN playback_progress p ON p.media_item_id = m.id \
+             WHERE m.kind = 'movie' \
+             AND (?1 = 0 OR (m.match_locked = 0 AND m.match_confidence < ?2)) \
+             AND (?3 = 0 OR (p.media_item_id IS NOT NULL AND m.watched = 0))",
         )
         .bind(only_review)
         .bind(review_threshold)
+        .bind(only_started)
         .fetch_one(&self.pool)
         .await
         .map_err(db_error)?;
@@ -473,6 +493,12 @@ impl MediaRepository for SqliteMediaRepository {
                         .map_err(db_error)?
                         .and_then(|y| i32::try_from(y).ok()),
                     poster_artwork_id: row.try_get("poster").map_err(db_error)?,
+                    backdrop_artwork_id: row.try_get("backdrop").map_err(db_error)?,
+                    overview: row.try_get("overview").map_err(db_error)?,
+                    position_ms: row
+                        .try_get::<Option<i64>, _>("position_ms")
+                        .map_err(db_error)?
+                        .map(from_sql),
                 })
             })
             .collect::<Result<_, AppError>>()?;
@@ -527,6 +553,8 @@ impl MediaRepository for SqliteMediaRepository {
                         .map_err(db_error)?
                         .and_then(|y| i32::try_from(y).ok()),
                     poster: row.try_get("poster").map_err(db_error)?,
+                    backdrop: row.try_get("backdrop").map_err(db_error)?,
+                    overview: row.try_get("overview").map_err(db_error)?,
                     season_count: count(row, "seasons")?,
                     episode_count: count(row, "episodes")?,
                     unwatched_count: count(row, "unwatched")?,

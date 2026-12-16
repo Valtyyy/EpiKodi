@@ -352,7 +352,9 @@ impl MediaRepository for Media {
         query: &MovieQuery,
         review_threshold: f64,
     ) -> Result<Page<MovieRow>, AppError> {
-        Ok(self.0.read(|db| movie_page(db, query, review_threshold)))
+        Ok(self
+            .0
+            .read(|db| movie_page(db, query, review_threshold, &db.progress)))
     }
 
     async fn set_watched(&self, item_id: &str, watched: bool) -> Result<(), AppError> {

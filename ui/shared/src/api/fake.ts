@@ -146,7 +146,8 @@ const MAX_PAGE_SIZE = 200;
 
 /**
  * `count` movies for tests and demos, in the order they entered the library. Every seventh
- * one is « à vérifier », every third one has a poster, and one in five has no year.
+ * one is « à vérifier », every third one has a poster, a backdrop and an overview, and one in
+ * five has no year. None is started.
  */
 export function sampleMovies(count: number): MovieView[] {
   return Array.from({ length: count }, (_, i) => ({
@@ -154,9 +155,12 @@ export function sampleMovies(count: number): MovieView[] {
     title: `Film ${String(i + 1).padStart(4, "0")}`,
     year: i % 5 === 4 ? null : 1950 + (i % 70),
     poster: i % 3 === 0 ? String(i % 10).repeat(64) : null,
+    backdrop: i % 3 === 0 ? String((i + 1) % 10).repeat(64) : null,
+    overview: i % 3 === 0 ? `Résumé du film ${i + 1}.` : null,
     needs_review: i % 7 === 6,
     watched: false,
     favorite: false,
+    resume: null,
   }));
 }
 
@@ -166,10 +170,21 @@ function pageOfMovies(all: readonly MovieView[], query: MovieQuery): Page<MovieV
   const text = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   const rows = all
     .map((movie, added) => ({ movie, added }))
-    .filter(({ movie }) => query.filter === "all" || movie.needs_review);
+    .filter(({ movie }) => {
+      if (query.filter === "needs_review") return movie.needs_review;
+      if (query.filter === "in_progress") return movie.resume !== null && !movie.watched;
+      return true;
+    });
   rows.sort((a, b) => {
     let primary = 0;
-    if (query.sort === "title") {
+    if (query.sort === "last_played") {
+      // The fake has no progress dates: a started movie later in the list stands for one
+      // played more recently. Never played last, whichever the direction.
+      const started = (m: MovieView) => m.resume !== null;
+      primary =
+        Number(started(b.movie)) - Number(started(a.movie)) ||
+        (started(a.movie) ? dir * (a.added - b.added) : 0);
+    } else if (query.sort === "title") {
       primary = dir * text(a.movie.title.toLowerCase(), b.movie.title.toLowerCase());
     } else if (query.sort === "added") {
       primary = dir * (a.added - b.added);
@@ -258,6 +273,8 @@ function seriesCard(series: FakeSeries): SeriesView {
     title: series.title,
     year: series.year,
     poster: series.poster ?? null,
+    backdrop: series.backdrop ?? null,
+    overview: series.overview ?? null,
     season_count: series.seasons.filter((s) => s.episodes.length > 0).length,
     episode_count: episodes.length,
     unwatched_count: episodes.filter((e) => !e.watched).length,

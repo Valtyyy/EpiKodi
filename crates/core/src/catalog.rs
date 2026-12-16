@@ -38,6 +38,9 @@ pub enum MovieSort {
     Year,
     /// By the date the work entered the library.
     Added,
+    /// By the last time playback stored a resume position: what « Reprendre »
+    /// lists first. Works never played come last in either order.
+    LastPlayed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -49,6 +52,9 @@ pub enum MovieFilter {
     All,
     /// Only the works flagged « à vérifier » (`MediaItem::needs_review`).
     NeedsReview,
+    /// Only the works started and not finished: a stored resume position and
+    /// not watched. The home screen's « Reprendre » row.
+    InProgress,
 }
 
 /// What the movie grid asks for. `order` applies to `sort` alone: ties always
@@ -99,6 +105,11 @@ pub struct MovieRow {
     pub year: Option<i32>,
     /// `ArtworkStore` id of the poster, if one was downloaded.
     pub poster_artwork_id: Option<String>,
+    /// `ArtworkStore` id of the backdrop, if one was downloaded.
+    pub backdrop_artwork_id: Option<String>,
+    pub overview: Option<String>,
+    /// Stored resume position, from the playback progress table.
+    pub position_ms: Option<u64>,
 }
 
 /// A movie card of the grid.
@@ -111,20 +122,31 @@ pub struct MovieView {
     pub year: Option<i32>,
     /// Id for `artwork://`; `None` while no poster is stored.
     pub poster: Option<String>,
+    /// Id for `artwork://` of the wide still behind the home billboard.
+    pub backdrop: Option<String>,
+    pub overview: Option<String>,
     /// « À vérifier »: recognized from a file name with low confidence.
     pub needs_review: bool,
     pub watched: bool,
     pub favorite: bool,
+    /// `None` when playback never started, or was reset.
+    pub resume: Option<EpisodeResume>,
 }
 
 impl MovieView {
     pub fn new(row: MovieRow, review_threshold: f64) -> Self {
         Self {
             needs_review: row.item.needs_review(review_threshold),
+            resume: row.position_ms.map(|position_ms| EpisodeResume {
+                position_ms,
+                duration_ms: row.item.duration_ms,
+            }),
             id: row.item.id,
             title: row.item.title,
             year: row.year,
             poster: row.poster_artwork_id,
+            backdrop: row.backdrop_artwork_id,
+            overview: row.overview,
             watched: row.item.watched,
             favorite: row.item.favorite,
         }
@@ -168,6 +190,9 @@ pub struct SeriesView {
     pub year: Option<i32>,
     /// Id for `artwork://`; `None` while no poster is stored.
     pub poster: Option<String>,
+    /// Id for `artwork://` of the wide still behind the home billboard.
+    pub backdrop: Option<String>,
+    pub overview: Option<String>,
     pub season_count: u32,
     pub episode_count: u32,
     pub unwatched_count: u32,
@@ -215,7 +240,7 @@ pub struct SeriesDetailView {
     pub next_episode: Option<NextEpisode>,
 }
 
-/// Where a started episode stands, from the playback progress table.
+/// Where a started work (movie or episode) stands, from the playback progress table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export))]

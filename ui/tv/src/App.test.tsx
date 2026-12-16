@@ -106,9 +106,12 @@ const movie = (id: string, title: string): MovieView => ({
   title,
   year: 1979,
   poster: null,
+  backdrop: null,
+  overview: null,
   needs_review: false,
   watched: false,
   favorite: false,
+  resume: null,
 });
 
 const shows: FakeSeries[] = [

@@ -257,7 +257,7 @@ where
                 sort_title: "alien, le huitième passager".into(),
                 original_title: Some("Alien".into()),
                 year: Some(1979),
-                overview: None,
+                overview: Some("Le Nostromo capte un signal.".into()),
                 duration_ms: None,
                 genres: vec![],
                 cast: vec![],
@@ -281,19 +281,96 @@ where
     let alien = page.items.iter().find(|r| r.item.id == "m2").unwrap();
     assert_eq!(alien.item.title, "Alien, le huitième passager");
     assert_eq!(alien.year, Some(1979));
-    // The poster, not the backdrop.
+    // Each image in its own slot.
     assert_eq!(
         alien.poster_artwork_id.as_deref(),
         Some("a".repeat(64).as_str())
     );
+    assert_eq!(
+        alien.backdrop_artwork_id.as_deref(),
+        Some("b".repeat(64).as_str())
+    );
+    assert_eq!(
+        alien.overview.as_deref(),
+        Some("Le Nostromo capte un signal.")
+    );
     assert!(!alien.item.watched && !alien.item.favorite);
+    assert_eq!(alien.position_ms, None);
 
     let unknown = page.items.iter().find(|r| r.item.id == "m4").unwrap();
     assert_eq!(
-        (unknown.year, unknown.poster_artwork_id.as_deref()),
-        (None, None)
+        (
+            unknown.year,
+            unknown.poster_artwork_id.as_deref(),
+            unknown.backdrop_artwork_id.as_deref(),
+            unknown.overview.as_deref()
+        ),
+        (None, None, None, None)
     );
     assert_eq!(unknown.item.match_confidence, Some(0.5));
+}
+
+/// « Reprendre »: only started and unfinished movies, the last played first,
+/// each with its position.
+pub async fn movies_in_progress_are_listed_by_last_play<F, Fut>(make: F)
+where
+    F: FnOnce(Arc<ManualClock>) -> Fut,
+    Fut: Future<Output = Repositories>,
+{
+    let (repos, clock) = setup(make).await;
+    with_files(
+        &repos,
+        &[
+            ("f1", "Films/Alien (1979).mkv"),
+            ("f2", "Films/Zodiac (2007).mkv"),
+            ("f3", "Films/The Matrix (1999).mkv"),
+            ("f4", "Films/Heat (1995).mkv"),
+        ],
+    )
+    .await;
+    repos
+        .library
+        .attach_works(&[
+            movie_work("f1", "m1", "Alien", 1979),
+            movie_work("f2", "m2", "Zodiac", 2007),
+            movie_work("f3", "m3", "The Matrix", 1999),
+            movie_work("f4", "m4", "Heat", 1995),
+        ])
+        .await
+        .unwrap();
+    // m1 played first, then m2; m3 played but finished; m4 never played.
+    repos.progress.save("m1", 10_000).await.unwrap();
+    clock.advance(10);
+    repos.progress.save("m2", 20_000).await.unwrap();
+    clock.advance(10);
+    repos.progress.save("m3", 30_000).await.unwrap();
+    repos.media.set_watched("m3", true).await.unwrap();
+
+    let started = query(
+        MovieSort::LastPlayed,
+        SortOrder::Desc,
+        MovieFilter::InProgress,
+    );
+    assert_eq!(ids(&repos, &started).await, ["m2", "m1"]);
+    let page = repos
+        .media
+        .list_movies(&started, DEFAULT_REVIEW_THRESHOLD)
+        .await
+        .unwrap();
+    assert_eq!(page.total, 2);
+    let positions: Vec<_> = page.items.iter().map(|r| r.position_ms).collect();
+    assert_eq!(positions, [Some(20_000), Some(10_000)]);
+
+    // Never played last in either direction, then by title.
+    let all = |order| query(MovieSort::LastPlayed, order, MovieFilter::All);
+    assert_eq!(
+        ids(&repos, &all(SortOrder::Asc)).await,
+        ["m1", "m2", "m3", "m4"]
+    );
+    assert_eq!(
+        ids(&repos, &all(SortOrder::Desc)).await,
+        ["m3", "m2", "m1", "m4"]
+    );
 }
 
 pub async fn an_empty_library_lists_nothing<F, Fut>(make: F)
